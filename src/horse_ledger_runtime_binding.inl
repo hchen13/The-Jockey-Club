@@ -1,19 +1,25 @@
 // Staged save archive activation, binding action handling and observer pumping.
 // Included at the original definition site; declaration and initialization order are preserved.
 bool StageArchive(std::uint32_t slot,const std::string& game_sha) {
-    auto& s=S();const auto found=s.store->ResolveSlot(s.profile,slot,game_sha);
-    if(found.status!=LookupStatus::Loaded && found.status!=LookupStatus::Missing){
-        Quarantine("archive slot unreadable slot="+std::to_string(slot)+" reason="+found.error);
-        s.archive_issue=i18n::Text("Racing records could not be read. Your records have been kept; load a matching save or repair the archive.",
-            "赛马记录读取失败，原有记录已保留。请载入匹配的存档或修复档案。");return false;
+    auto& s=S();
+    auto found=ArchiveStore(false).ResolveSlot(s.profile,slot,game_sha);
+    bool recovery=false;
+    if(found.status!=LookupStatus::Loaded){
+        auto alternative=ArchiveStore(true).ResolveSlot(s.profile,slot,game_sha);
+        if(alternative.status==LookupStatus::Loaded){found=std::move(alternative);recovery=true;}
+        else if(found.status==LookupStatus::IoError||alternative.status==LookupStatus::IoError||
+                alternative.status==LookupStatus::Corrupt){
+            Quarantine("archive location unavailable slot="+std::to_string(slot)+" "+found.error+" "+alternative.error);
+            s.archive_issue=i18n::Text("Saved racing records could not be opened. Check archive access and reload.",
+                "无法打开赛马记录。请检查档案访问权限后重新载入存档。");return false;
+        }else if(found.status==LookupStatus::Corrupt||found.current_binding||alternative.current_binding){
+            // Both stores have been checked for this exact native save. Never
+            // replace the bad primary, nor borrow another slot's healthy data.
+            Log("starting separate recovery campaign slot="+std::to_string(slot)+" primary="+found.error);
+            found=std::move(alternative);recovery=true;
+        }
     }
-    if(found.status==LookupStatus::Missing&&found.current_binding){
-        // Different bytes can mean an external replacement OR a successful
-        // native save whose mod publication failed. Never guess an empty world.
-        Quarantine("archive source does not match retained slot generations slot="+std::to_string(slot));
-        s.archive_issue=i18n::Text("This save does not match its racing records. Your records have been kept; load a matching save or repair the archive.",
-            "此存档与赛马记录不匹配，原有记录已保留。请载入匹配的存档或修复档案。");return false;
-    }
+    SelectArchiveStore(recovery);
     s.restore_previous=found.current_binding;
     s.create_restore=found.status==LookupStatus::Missing;
     if(s.create_restore){
@@ -21,16 +27,17 @@ bool StageArchive(std::uint32_t slot,const std::string& game_sha) {
         if(!revision.Valid()){Unbind("archive identity generation failed");return false;}
         s.restoring=Snapshot{revision,std::nullopt,Evidence::EmptyBaseline,{},{},{},progression::State{}.Encode()};
         s.restore_slot=SlotBinding{revision,slot,game_sha,found.current_binding?found.current_binding->generation+1:1};
-        s.restore_origin="first use; initial archive";
+        s.restore_origin=recovery?"independent recovery; initial archive":"first use; initial archive";
     }else{
         s.restoring=found.snapshot;s.restore_slot=found.binding;
-        s.restore_origin=found.binding==found.current_binding?"matching slot archive":"matching previous slot archive";
+        s.restore_origin=recovery?"matching independent recovery archive":
+            found.binding==found.current_binding?"matching slot archive":"matching previous slot archive";
     }
     if(!s.restoring || !s.restoring->progression || !progression::State::Decode(*s.restoring->progression)){
         Unbind("archive campaign invalid slot="+std::to_string(slot));return false;
     }
     std::string error;
-    if(s.create_restore&&!s.store->HoldSnapshot(*s.restoring,error)){
+    if(!s.store->HoldSnapshot(*s.restoring,error)){
         Unbind("archive baseline retention failed: "+error);return false;
     }
     if(!RefreshArchivePins("archive staging")){Unbind("archive staging retention failed");return false;}
@@ -38,8 +45,8 @@ bool StageArchive(std::uint32_t slot,const std::string& game_sha) {
 }
 bool ActivateStagedArchive() {
     auto& s=S();if(!s.restoring||!s.restore_slot)return false;
-    const auto snapshot=*s.restoring;const auto binding=*s.restore_slot;
-    const auto origin=s.restore_origin;
+    auto snapshot=*s.restoring;auto binding=*s.restore_slot;
+    const auto origin=s.restore_origin;bool created_recovery=false;
     if(!RefreshArchivePins("archive activation"))return false;
     if(s.create_restore){
         std::string error;
@@ -58,7 +65,11 @@ bool ActivateStagedArchive() {
             if(!disk)return source_state=SourceState::Unsafe;
             return source_state=disk->sha256==binding.game_sha256?SourceState::Matching:SourceState::Changed;
         };
-        const auto sameSource=[&](){return inspectSource()==SourceState::Matching;};
+        // A concurrent repair can make the authoritative records readable
+        // during staging. Give that exact match priority over an empty rescue.
+        const auto primaryReady=[&](){return s.using_recovery&&
+            ArchiveStore(false).ResolveSlot(s.profile,binding.slot,binding.game_sha256).status==LookupStatus::Loaded;};
+        const auto sameSource=[&](){return inspectSource()==SourceState::Matching&&!primaryReady();};
         if(inspectSource()==SourceState::Unsafe)return false;
         auto written=source_state==SourceState::Matching?
             s.store->PublishSlot(snapshot,binding,s.restore_previous,error,sameSource):WriteResult::Conflict;
@@ -72,12 +83,29 @@ bool ActivateStagedArchive() {
                 current.binding==s.restore_previous&&inspectSource()==SourceState::Changed)
                 written=s.store->HoldSnapshot(snapshot,error)?WriteResult::AlreadyPresent:WriteResult::Error;
         }
+        created_recovery=s.using_recovery&&written==WriteResult::Written;
         if(written!=WriteResult::Written && written!=WriteResult::AlreadyPresent){
-            Unbind("archive initialization failed: "+error);WarnArchiveSave();return false;
+            // If the exact save was just paired/repaired by another writer,
+            // adopt its validated snapshot, never the losing initial snapshot.
+            if(inspectSource()==SourceState::Matching){
+                const bool use_primary=primaryReady();
+                auto& winner=use_primary?ArchiveStore(false):*s.store;
+                const auto existing=winner.ResolveSlot(s.profile,binding.slot,binding.game_sha256);
+                if(existing.status==LookupStatus::Loaded&&existing.snapshot&&existing.binding&&
+                   inspectSource()==SourceState::Matching){
+                    snapshot=*existing.snapshot;binding=*existing.binding;
+                    if(use_primary)SelectArchiveStore(false);
+                    written=WriteResult::AlreadyPresent;
+                }
+            }
+            if(written!=WriteResult::AlreadyPresent){
+                Unbind("archive initialization failed: "+error);WarnArchiveSave();return false;
+            }
         }
     }
     RevokeArchiveMirror();
     if(!s.ledger.Restore(snapshot)){Unbind("archive validation failed during restore");return false;}
+    if(created_recovery)s.recovery_notice=s.timeline;
     s.market_blocked_timeline.reset();s.market_blocked_event.clear();
     s.suspended.reset();s.active_slot=binding;s.restoring.reset();s.restore_slot.reset();s.restore_previous.reset();
     s.create_restore=false;s.restore_origin.clear();s.archive_issue.clear();s.waiting_world=!WorldReady();
@@ -92,12 +120,19 @@ bool ActivateStagedArchive() {
 }
 #include "horse_ledger_runtime_write_candidate.inl"
 
-void Handle(const binding::Action& action) {
+void Handle(const binding::Action& action,bool slotlessCheckpoint=false) {
     auto& s=S();using binding::Kind;
-    CloseStartup("manual/save protocol activity kind="+std::to_string(static_cast<int>(action.kind)));
+    if(!(slotlessCheckpoint&&action.kind==Kind::PackRequested)){
+        const bool world_change=action.kind==Kind::LoadBegin||action.kind==Kind::LoadCandidate||
+            action.kind==Kind::LoadFailed||action.kind==Kind::Uncertain;
+        if(world_change)s.first_use_possible=false;
+        else if(s.startup_pending)s.first_use_possible=save_startup_probe::StopIfSourceUnobserved();
+        s.first_use_since=0;
+        CloseStartup("manual/save protocol activity kind="+std::to_string(static_cast<int>(action.kind)));
+    }
     switch(action.kind){
     case Kind::LoadBegin: {
-        ++s.timeline;
+        ++s.timeline;s.opening_handled=true;
         const auto before=action.slot<16?s.cache[action.slot]:std::nullopt;
         Quarantine("load begin slot="+std::to_string(action.slot));
         s.loading=Loading{action.slot,action.request_tick_ms,before};
@@ -149,12 +184,13 @@ void Handle(const binding::Action& action) {
     case Kind::WriteCandidate: HandleWriteCandidate(action);break;
     }
 }
-void Pump(bool synchronous=false) {
+void Pump(bool synchronous=false,bool checkOpening=false) {
     auto& s=S();if(!s.enabled||s.pumping)return;
     s.pumping=true;
     try{
         if(synchronous)save_observer::ReadNow();
         PullObservations();
+        if(checkOpening)CheckStoryOpening();
         while(!s.observations.empty()){
             const auto observation=std::move(s.observations.front());s.observations.pop_front();
             Log("observer "+Describe(observation));
@@ -164,7 +200,8 @@ void Pump(bool synchronous=false) {
                 horse_diagnostics::MarkFaultStage("ledger pump: dispatch observation");
                 if(action.kind==binding::Kind::WriteRejected || action.kind==binding::Kind::Uncertain)
                     Log("observation rejected reason="+action.reason+" "+Describe(observation));
-                Handle(action);
+                const bool slotless=s.startup_pending&&observation.raw.save_slot==std::numeric_limits<std::uint32_t>::max()&&!Busy(observation);
+                Handle(action,slotless);
             }
             s.handled_sequence=observation.sequence;
             horse_diagnostics::MarkFaultStage(stage);

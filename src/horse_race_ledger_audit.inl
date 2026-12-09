@@ -42,7 +42,8 @@ std::vector<AuditEntry> AuditIn(const Bytes& bytes,const std::string& profile,co
 }
 }
 WriteResult Store::WriteAudit(const Revision& base,const std::string& event_id,const char* type,
-    const Bytes& payload,unsigned stage,unsigned final_stage,std::string& error){
+    const Bytes& payload,unsigned stage,unsigned final_stage,std::string& error,bool* write_denied){
+    if(write_denied)*write_denied=false;
     std::lock_guard lock(slot_publish_mutex);
     try{
         const std::string kind=type;
@@ -118,15 +119,16 @@ WriteResult Store::WriteAudit(const Revision& base,const std::string& event_id,c
             }
         }
         return ReplaceArchive(path,bytes,error,{},true);
-    }catch(const std::exception& e){if(error.empty())error=e.what();return WriteResult::Error;}
+    }catch(const std::exception& e){if(write_denied)*write_denied=ConfirmedWriteDenial(e);if(error.empty())error=e.what();return WriteResult::Error;}
 }
-WriteResult Store::Journal(const Revision& base,const Win& win,bool paid,std::string& error){
+WriteResult Store::Journal(const Revision& base,const Win& win,bool paid,std::string& error,bool* write_denied){
+    if(write_denied)*write_denied=false;
     std::lock_guard lock(slot_publish_mutex);error.clear();
     try{
         Need(base.Valid()&&Validate(win,&error),"invalid journal payload");
         Need(Load(base,error).has_value(),"unknown or corrupt journal base revision");
         Writer w;RevisionOut(w,base);const auto wins=WinsOut({win});w.b.insert(w.b.end(),wins.begin(),wins.end());
-        return WriteAudit(base,win.event_id,"win",Wrap("TJCJRN01",w.b),paid?2:1,2,error);
+        return WriteAudit(base,win.event_id,"win",Wrap("TJCJRN01",w.b),paid?2:1,2,error,write_denied);
     }catch(const std::exception& e){if(error.empty())error=e.what();return WriteResult::Error;}
 }
 WriteResult Store::SaleJournal(const Revision& base,const Sale& sale,SaleStage stage,std::string& error){

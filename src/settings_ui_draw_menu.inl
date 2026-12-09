@@ -68,7 +68,7 @@ void DrawMenu(bool override_enabled)
         "";
     Text(status, x-width/2+0.013F, rows_end+0.004F, 0.20F);
     if(selected==RowProgressPage && !progress_status.empty())
-        Text(progress_status,x-width/2+0.013F,rows_end+0.025F,0.18F);
+        Text(progress_status.substr(0,progress_status.find('\n')),x-width/2+0.013F,rows_end+0.025F,0.18F);
     if(selected==RowMembershipReset)
         Text(tr::Text("After clearing, save the game to persist the change.","清除后须保存游戏，才会写入存档。"),x-width/2+0.013F,rows_end+0.025F,0.18F);
     Text(tr::Text("UP/DOWN: select   ENTER: toggle/open", "上下方向键选择，回车切换或打开"), x-width/2+0.013F, rows_end+0.052F, 0.23F);

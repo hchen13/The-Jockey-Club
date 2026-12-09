@@ -166,7 +166,7 @@ __declspec(noinline) void InitializeScriptSession()
     horse_races::log_sink::Shared().SetFolding(LoadFloat("Telemetry","LogFold","1",0,1,1)>=.5F);
     g_sound_on = MakeCue(true);
     g_sound_off = MakeCue(false);
-    Log("The Jockey Club 1.18.0 loaded; native race BGM selections; bonding gait minimum active on sprint; "
+    Log("The Jockey Club 1.18.3 loaded; native race BGM selections; bonding gait minimum active on sprint; "
         "isolated gait probes default off");
     horse_diagnostics::MarkFaultStage("startup: native resources");
     horse_races::cues::Load(g_paths.MainConfig().string());
@@ -176,11 +176,14 @@ __declspec(noinline) void InitializeScriptSession()
         []()->std::optional<horse_races::progression::runtime::ArchiveView>{
             const auto view=horse_races::horse_ledger::runtime::ReadProgress();
             if(!view)return {};
-            return horse_races::progression::runtime::ArchiveView{view->generation,view->encoded};
+            return horse_races::progression::runtime::ArchiveView{view->generation,view->encoded,view->writable};
         },horse_races::horse_ledger::runtime::WriteProgress,horse_races::horse_ledger::runtime::ArchiveIssue);
     horse_diagnostics::MarkFaultStage("startup: progression");
     horse_races::progression::runtime::Initialize(g_directory,Log);
     horse_races::progression_toast::Initialize(Log);
+    horse_races::progression::runtime::SetSessionNoticeHandler([](const std::string& message){
+        horse_races::progression_toast::Show(horse_races::i18n::Text("Race progress","赛马进度"),message);
+    });
     horse_races::progression::runtime::SetNoticeHandler([](std::optional<horse_races::progression::Race> race){
         auto text=horse_races::progression::Notice(race,horse_races::i18n::Chinese());
         horse_races::progression_toast::Show(std::move(text.title),std::move(text.body),text.duration_ms,text.icon);
@@ -226,12 +229,26 @@ __declspec(noinline) void RunInitializedScript()
         horse_races::horse_ledger::runtime::Tick();
         horse_diagnostics::MarkFaultStage("frame: camp and progression");
         horse_races::arthur_camp::ObserveWorld();
-        horse_races::progression::runtime::Tick(horse_races::GameSeconds());
         const auto timeline=horse_races::horse_ledger::runtime::ObservedTimeline();
-        const auto era=horse_races::progression::runtime::RealEra();
+        const auto era=horse_races::progression::runtime::ObserveEra();
         if(timeline!=toast_timeline || era!=toast_era){
             horse_races::progression_toast::ResetWorld();toast_timeline=timeline;toast_era=era;
         }
+        if(horse_races::horse_ledger::runtime::TakeRecoveryNotice()){
+            horse_races::progression_toast::Show(horse_races::i18n::Text("Race progress","赛马进度"),
+                horse_races::i18n::Text("Your previous racing records have been kept. A new racing campaign is ready for this save.",
+                                       "原赛马档案已保留，这份存档已启用新赛程。"));
+        }
+        static const auto mission_replay=MISC::GET_HASH_KEY("CHAL_CTX_REPLAYING_MISSION");
+        const bool loading=DLC::GET_IS_LOADING_SCREEN_ACTIVE() || NETWORK::NETWORK_IS_SESSION_ACTIVE() ||
+            NETWORK::NETWORK_IS_GAME_IN_PROGRESS() || SCRIPTS::_IS_GOAL_CONTEXT_ACTIVE(mission_replay);
+        const bool free_roam=g_enabled && !horse_races::progression::runtime::archive_view &&
+            !loading && era!=horse_races::progression::Era::None &&
+            CAM::IS_SCREEN_FADED_IN() && !HUD::IS_PAUSE_MENU_ACTIVE() && !MISC::GET_MISSION_FLAG() &&
+            PLAYER::IS_PLAYER_CONTROL_ON(PLAYER::PLAYER_ID()) && !ENTITY::IS_ENTITY_DEAD(PLAYER::PLAYER_PED_ID());
+        const auto seconds=horse_races::GameSeconds();
+        horse_races::progression::runtime::ObserveSession(timeline,era,loading,free_roam,seconds);
+        horse_races::progression::runtime::Tick(seconds,era);
         if(horse_settings::Open())horse_settings::SetProgressView(
             horse_races::progression::runtime::Summary(),horse_races::progression::runtime::status,
             horse_races::progression::runtime::WinSummary());

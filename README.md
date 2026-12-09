@@ -1,8 +1,17 @@
 # The Jockey Club
 
-The Jockey Club 1.18.0 is a horse-racing mod for Red Dead Redemption 2 Story Mode on Windows. Ride out to challenge other riders, meet strangers on the trail, enter breed-restricted races, or watch the field as a spectator with a wager on the result. Clubhouse is the companion app for reviewing rides, comparing racing lines and managing settings.
+The Jockey Club 1.18.3 is a horse-racing mod for Red Dead Redemption 2 Story Mode on Windows. Ride out to challenge other riders, meet strangers on the trail, enter breed-restricted races, or watch the field as a spectator with a wager on the result. Clubhouse is the companion app for reviewing rides, comparing racing lines and managing settings.
 
-Player downloads will be linked here when the Nexus Mods release is available.
+## Player downloads and installation
+
+The split distribution has two downloads. [Nexus Mods files](https://www.nexusmods.com/reddeadredemption2/mods/11746?tab=files) · [GitHub releases](https://github.com/hchen13/The-Jockey-Club/releases)
+
+- **Main Files · Core** (`TheJockeyClub-1.18.3-Core.zip`) includes all in-game racing and records your races. For a first installation, install ScriptHookRDR2, one compatible ASI loader, Lenny's Mod Loader (including its ModLoader files) and the Microsoft Visual C++ v14 x64 Redistributable. Close RDR2, then copy `TheJockeyClub.asi`, `TheJockeyClub/` and `lml/` from the ZIP into the folder containing `RDR2.exe`. Merge the folders to keep your other LML mods.
+- **Optional Files · Clubhouse** (`TheJockeyClub-1.18.3-Clubhouse.zip`) adds the browser-based race viewer. After installing Core, merge the optional ZIP's `TheJockeyClub/` folder into the same game directory. Open `TheJockeyClub/Clubhouse.exe` to replay a recording. The optional ZIP includes the Python runtime.
+
+**Updating to 1.18.3 from the complete 1.18.0 manual ZIP or 1.18.2 Core**
+
+Exit RDR2 and quit Clubhouse from the system tray. Back up your existing `TheJockeyClub/` folder outside the game directory, then replace only `TheJockeyClub.asi` and `lml/TheJockeyClub Text/install.xml` from Core. This keeps your race progress, settings, learned speeds and recordings. You can keep your existing Clubhouse. See `TheJockeyClub/README.txt` inside the Core ZIP for the full instructions.
 
 Older archives also use version 1.18.0 for *HorseSpeedLab*, the project's earlier horse-speed plugin. The racing mod uses the filename `TheJockeyClub.asi`. The name `HorseSpeedLab.motion.v2` still appears in recordings so existing tools can read them.
 

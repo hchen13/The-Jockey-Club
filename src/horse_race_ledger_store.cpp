@@ -14,6 +14,21 @@ using Bytes=std::vector<std::uint8_t>;
 constexpr std::size_t kMax=32*1024*1024, kSaveMax=8*1024*1024;
 struct Handle { HANDLE h{INVALID_HANDLE_VALUE}; ~Handle(){if(h!=INVALID_HANDLE_VALUE)CloseHandle(h);} };
 void Need(bool ok,const char* why){if(!ok)throw std::runtime_error(why);}
+void NeedWrite(bool ok,const char* why){
+    if(!ok)throw std::filesystem::filesystem_error(why,{static_cast<int>(GetLastError()),std::system_category()});
+}
+bool ConfirmedWriteDenial(const std::exception& error){
+    const auto* failure=dynamic_cast<const std::filesystem::filesystem_error*>(&error);
+    if(!failure)return false;
+    if(failure->code().category()==std::generic_category())
+        return failure->code()==std::errc::permission_denied||failure->code()==std::errc::no_space_on_device||
+            failure->code()==std::errc::read_only_file_system;
+    // Windows sharing/lock violations can map to generic EACCES, but are temporary.
+    if(failure->code().category()!=std::system_category())return false;
+    const auto code=failure->code().value();
+    return code==ERROR_ACCESS_DENIED||code==ERROR_WRITE_PROTECT||code==ERROR_DISK_FULL||
+        code==ERROR_HANDLE_DISK_FULL||code==ERROR_DISK_QUOTA_EXCEEDED;
+}
 struct Writer {
     Bytes b;
     void U(std::uint64_t n,int width=8){for(int i=0;i<width;++i)b.push_back(static_cast<std::uint8_t>(n>>(i*8)));Need(b.size()<=kMax,"snapshot too large");}
@@ -179,4 +194,50 @@ WriteResult Store::Publish(const Snapshot& snapshot,std::string& error){
 }
 #include "horse_race_ledger_slots.inl"
 #include "horse_race_ledger_audit.inl"
+
+// Only a genuinely fresh installation may start without knowing its source slot.
+// A recognized foreign profile can share the current layout. A legacy payload,
+// staged write, unreadable entry or unidentified file might belong to this player.
+bool Store::HoldFirstInstall(const Snapshot& baseline,const std::vector<std::filesystem::path>& legacy_locations,
+    std::string& error,bool& retry){
+    std::lock_guard lock(slot_publish_mutex);retry=false;
+    try{
+        const auto walk=[&](const std::filesystem::path& location,bool active_layout){
+            const auto attributes=GetFileAttributesW(location.c_str());
+            if(attributes==INVALID_FILE_ATTRIBUTES){
+                const auto code=GetLastError();
+                if(code!=ERROR_FILE_NOT_FOUND&&code!=ERROR_PATH_NOT_FOUND)throw ReadIoError("archive location cannot be inspected",code);
+                return;
+            }
+            Need((attributes&FILE_ATTRIBUTE_DIRECTORY)&&!(attributes&FILE_ATTRIBUTE_REPARSE_POINT),"previous or inaccessible racing data found");
+            unsigned entries=0;
+            for(const auto& entry:std::filesystem::recursive_directory_iterator(location)){
+                Need(++entries<=1024,"archive inspection limit reached");
+                const auto path=entry.path();const auto a=GetFileAttributesW(path.c_str());
+                if(a==INVALID_FILE_ATTRIBUTES)throw ReadIoError("archive entry cannot be inspected",GetLastError());
+                Need(!(a&FILE_ATTRIBUTE_REPARSE_POINT),"unsafe archive entry");
+                if(a&FILE_ATTRIBUTE_DIRECTORY)continue;
+                Need(active_layout&&path.extension()==L".bin","previous or unidentified racing records found");
+                const auto directory=path.parent_path();
+                if(directory==root_/"slots"){
+                    const auto versions=ReadSlotVersions(path);const auto& binding=versions.front().binding;
+                    Need(path==SlotPath(root_,binding.archive.profile,binding.slot),"unidentified slot file");
+                    Need(_stricmp(binding.archive.profile.c_str(),baseline.revision.profile.c_str())!=0,"profile already has racing records");
+                }else if(directory==root_/"audit"){
+                    const auto bytes=Read(path);const auto payload=Unwrap("TJCAUD01",bytes);Reader r{payload};
+                    const auto profile=r.S(),kind=r.S();
+                    Need(_stricmp(profile.c_str(),baseline.revision.profile.c_str())!=0,"profile already has racing receipts");
+                    const auto key=Sha256({reinterpret_cast<const std::uint8_t*>(profile.data()),profile.size()});
+                    Need(path.filename()==key+"-"+kind+".bin","unidentified audit file");
+                    std::string previous;std::uint64_t generation{};AuditIn(bytes,profile,kind,previous,generation);
+                }else throw std::runtime_error("previous or unidentified racing records found");
+            }
+        };
+        walk(root_.parent_path(),true);
+        for(const auto& path:legacy_locations)walk(path,false);
+        return HoldSnapshot(baseline,error);
+    }catch(const ReadIoError& e){retry=true;error=e.what();return false;}
+    catch(const std::filesystem::filesystem_error& e){retry=true;error=e.what();return false;}
+    catch(const std::exception& e){error=e.what();return false;}
+}
 }

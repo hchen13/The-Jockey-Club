@@ -13,18 +13,19 @@ void Tick();
 std::uint64_t Timeline();
 // Read the world already observed by Tick; display code must not force another save probe every frame.
 std::uint64_t ObservedTimeline();
-struct ProgressView { std::uint64_t generation{}; std::string encoded; };
+struct ProgressView { std::uint64_t generation{}; std::string encoded; bool writable=true; };
 // A view of the current archive, never a separate global progress file.
 std::optional<ProgressView> ReadProgress();
 // Read-only persistent archive failure for existing UI; empty during ordinary loading.
 std::string ArchiveIssue();
+bool TakeRecoveryNotice();
 bool WriteProgress(std::uint64_t expected_generation, const std::string& expected,
     const std::string& replacement);
 void BeginRace(int horse, Win metadata);
 void Outcome(bool won, bool accident = false);
 void CancelRace();
 void PaymentQueued(std::uint64_t timeline);
-enum class PaymentDecision { Allow, Defer, Discard };
+enum class PaymentDecision { Allow, Defer, Discard, DiscardUnwritable };
 PaymentDecision BeforePayment(int amount, std::uint64_t queued_timeline);
 void AfterPayment(int amount);
 void PaymentFailed();

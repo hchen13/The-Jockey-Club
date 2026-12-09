@@ -67,6 +67,9 @@ bool PrepareStartingLineFrame()
 
 void StartRaceNow()
 {
+    if (CurrentRules().Hosted() && !SameRaceCampaign()) {
+        AbortRace("race campaign changed before the start",false);return;
+    }
     // Discard this race's partial windows; stable profiles are restored on bind.
     g_competitive_follower.native_vector.learning.Reset();
     g_rider_skill=std::clamp(static_cast<int>(GetPrivateProfileIntA("RaceAI","SkillPercent",100,g_ini_path.c_str())),0,100);
@@ -222,7 +225,7 @@ void StartRaceNow()
     g_next_banter_at = g_race_started_at + std::chrono::seconds(MISC::GET_RANDOM_INT_IN_RANGE(20, 40));
     g_race_cash_timeline = horse_ledger::runtime::Timeline();
     horse_ledger::runtime::CancelRace();
-    if (CurrentRules().Hosted() && !GetAutoSurveyState().running) {
+    if (CurrentRules().Hosted() && !SessionRace() && !GetAutoSurveyState().running) {
         horse_ledger::Win win;
         const auto* station = StationOf(g_variant);
         const bool limited = CurrentRules().breed.has_value();

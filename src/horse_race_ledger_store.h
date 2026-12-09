@@ -57,6 +57,8 @@ public:
     // several slot replacements; ancestors are provenance, never owning roots.
     bool RetainRevisions(const std::vector<Revision>&,std::string& error);
     bool HoldSnapshot(const Snapshot&,std::string& error);
+    bool HoldFirstInstall(const Snapshot&,const std::vector<std::filesystem::path>& legacy_locations,
+        std::string& error,bool& retry);
     void SetJournalPins(const std::vector<JournalIdentity>&);
     void RetireUnpinnedJournals();
     // Offline conversion/audit only: current versions, with every owned slot
@@ -66,9 +68,9 @@ public:
     static std::string SnapshotDigest(const Snapshot&);
     WriteResult PublishSlot(const Snapshot&,const SlotBinding&,
         const std::optional<SlotBinding>& expected,std::string& error,
-        const std::function<bool()>& fence={});
+        const std::function<bool()>& fence={},bool* write_denied=nullptr);
     // Audit only. Receipts never become active snapshots or replay wallet payments.
-    WriteResult Journal(const Revision& base, const Win&, bool paid, std::string& error);
+    WriteResult Journal(const Revision& base, const Win&, bool paid, std::string& error,bool* write_denied=nullptr);
     // Immutable audit only; stages require their predecessor and never replay.
     WriteResult SaleJournal(const Revision& base, const Sale&, SaleStage, std::string& error);
     WriteResult MembershipJournal(const Revision&, const Membership&, MembershipStage, std::string& error);
@@ -84,6 +86,6 @@ private:
     std::vector<SlotVersion> ReadSlotVersions(const std::filesystem::path&)const;
     WriteResult WriteAudit(const Revision&,const std::string& event_id,
         const char* kind,const std::vector<std::uint8_t>& payload,
-        unsigned stage,unsigned final_stage,std::string& error);
+        unsigned stage,unsigned final_stage,std::string& error,bool* write_denied=nullptr);
 };
 }

@@ -87,7 +87,7 @@ WriteResult ReplaceArchive(const std::filesystem::path& target,const Bytes& byte
     }else Need(GetLastError()==ERROR_FILE_NOT_FOUND,"cannot inspect archive temporary path");
     Handle file{CreateFileW(temporary.c_str(),GENERIC_WRITE|DELETE,FILE_SHARE_READ,nullptr,CREATE_NEW,
         FILE_ATTRIBUTE_NORMAL|FILE_FLAG_WRITE_THROUGH,nullptr)};
-    Need(file.h!=INVALID_HANDLE_VALUE,"cannot create archive temporary file");
+    NeedWrite(file.h!=INVALID_HANDLE_VALUE,"cannot create archive temporary file");
     struct ActiveTemporary {
         explicit ActiveTemporary(const std::filesystem::path& path){active_archive_temporaries.push_back(path);}
         ~ActiveTemporary(){active_archive_temporaries.pop_back();}
@@ -96,9 +96,9 @@ WriteResult ReplaceArchive(const std::filesystem::path& target,const Bytes& byte
     try{
         std::size_t at=0;while(at<bytes.size()){
             DWORD done=0;const auto want=static_cast<DWORD>(std::min<std::size_t>(65536,bytes.size()-at));
-            Need(WriteFile(file.h,bytes.data()+at,want,&done,nullptr)!=0&&done==want,"archive write failed");at+=done;
+            NeedWrite(WriteFile(file.h,bytes.data()+at,want,&done,nullptr)!=0&&done==want,"archive write failed");at+=done;
         }
-        Need(FlushFileBuffers(file.h)!=0,"archive flush failed");
+        NeedWrite(FlushFileBuffers(file.h)!=0,"archive flush failed");
         if(before_replace&&!before_replace()){
             Need(RemoveOwnedFile(file.h),"cannot remove rejected owned archive temporary file");
             return WriteResult::Conflict;
@@ -107,11 +107,11 @@ WriteResult ReplaceArchive(const std::filesystem::path& target,const Bytes& byte
             auto ready=target;ready+=L".ready";
             // Only a candidate which passed both native fences and both CAS
             // checks may acquire this durable commit-decision name.
-            Need(RenameOwnedFile(file.h,ready,false),"cannot publish archive commit decision");
-            committed=true;Need(FlushFileBuffers(file.h)!=0,"cannot flush archive commit decision");
+            NeedWrite(RenameOwnedFile(file.h,ready,false),"cannot publish archive commit decision");
+            committed=true;NeedWrite(FlushFileBuffers(file.h)!=0,"cannot flush archive commit decision");
         }
-        Need(RenameOwnedFile(file.h,target,true),"archive atomic replacement failed");
-        committed=true;Need(FlushFileBuffers(file.h)!=0,"cannot flush archive replacement");return WriteResult::Written;
+        NeedWrite(RenameOwnedFile(file.h,target,true),"archive atomic replacement failed");
+        committed=true;NeedWrite(FlushFileBuffers(file.h)!=0,"cannot flush archive replacement");return WriteResult::Written;
     }catch(...){
         if(!committed)RemoveOwnedFile(file.h);throw;
     }
@@ -248,7 +248,8 @@ SlotResolveResult Store::ResolveSlot(const std::string& profile,std::uint32_t sl
     }catch(const std::exception& e){return {LookupStatus::Corrupt,{},{},{},e.what()};}
 }
 WriteResult Store::PublishSlot(const Snapshot& snapshot,const SlotBinding& binding,
-    const std::optional<SlotBinding>& expected,std::string& error,const std::function<bool()>& fence){
+    const std::optional<SlotBinding>& expected,std::string& error,const std::function<bool()>& fence,bool* write_denied){
+    if(write_denied)*write_denied=false;
     std::lock_guard lock(slot_publish_mutex);error.clear();
     try{
         Need(ValidBinding(binding)&&snapshot.revision==binding.archive,"invalid paired snapshot");
@@ -283,7 +284,7 @@ WriteResult Store::PublishSlot(const Snapshot& snapshot,const SlotBinding& bindi
             return matches();
         };
         return ReplaceArchive(target,bytes,error,publishable,true);
-    }catch(const std::exception& e){if(error.empty())error=e.what();return WriteResult::Error;}
+    }catch(const std::exception& e){if(write_denied)*write_denied=ConfirmedWriteDenial(e);if(error.empty())error=e.what();return WriteResult::Error;}
 }
 std::string Store::SnapshotDigest(const Snapshot& snapshot){
     auto [ref,history]=SnapshotParts(snapshot);ref.insert(ref.end(),history.begin(),history.end());return Sha256(ref);

@@ -4,6 +4,7 @@
 #include "race_localization.h"
 #include <functional>
 #include <cstdint>
+#include <cmath>
 
 namespace horse_races::progression::runtime {
 inline State state; // Refreshable view; the archive owns the authoritative state.
@@ -11,7 +12,7 @@ inline bool initialized=false,unsaved=false;
 inline std::string status;
 inline std::function<void(const std::string&)> log;
 inline Era current_era=Era::None;
-struct ArchiveView {std::uint64_t generation{};std::string encoded;};
+struct ArchiveView {std::uint64_t generation{};std::string encoded;bool writable=true;};
 using ArchiveReader=std::function<std::optional<ArchiveView>()>;
 using ArchiveWriter=std::function<bool(std::uint64_t,const std::string&,const std::string&)>;
 using ArchiveIssueReader=std::function<std::string()>;
@@ -24,10 +25,51 @@ namespace detail {
 // never change the parsed archive used by a cache hit.
 inline std::optional<State> parsed_archive;
 inline std::string shown_archive_issue;
+struct Session {
+    bool observed{},loading{},can_start{},had_archive{};
+    Era era=Era::None,last_era=Era::None;
+    std::uint64_t generation{},id{};
+    double now{};
+    std::optional<double> missing_since;
+    // Only seed from readable bytes of the same observed world generation.
+    std::optional<State> last_known,temporary;
+    bool won{};
+};
+inline Session session;
+inline std::uint64_t sequence{};
+inline std::function<void(const std::string&)> session_notice;
+inline void ReportSession(const std::string& message){
+    if(log)log(message);
+    if(session_notice)session_notice(message);
+}
+inline const char* SessionWarning(){
+    return i18n::Text("Save unavailable. Race progress lasts until reload or recovery.",
+        "当前存档不可用。赛程仅在本次游玩有效，读档或恢复存档记录后失效。");
+}
+}
+inline void SetSessionNoticeHandler(std::function<void(const std::string&)> handler){detail::session_notice=std::move(handler);}
+inline std::uint64_t SessionId(){return detail::session.id;}
+// A normal fade, brief loss of control, or our own racing mission flag must not
+// discard a running race. The owner supplies the actual load/online boundary.
+inline void ObserveSession(std::uint64_t generation,Era era,bool loading,bool can_start,double seconds){
+    auto& s=detail::session;
+    current_era=era;
+    if(s.observed&&(s.generation!=generation||(loading&&!s.loading&&!generation)||
+        (era!=Era::None&&s.last_era!=Era::None&&era!=s.last_era))){
+        const bool ended=s.won;
+        s={};
+        if(ended)detail::ReportSession(i18n::Text("World changed. Session-only race results have ended.",
+            "已切换游戏世界，上一轮临时赛果已结束。"));
+    }
+    if(loading||!can_start||era==Era::None||!std::isfinite(seconds)||seconds<s.now)s.missing_since.reset();
+    s.observed=true;s.generation=generation;s.era=era;s.loading=loading;
+    if(era!=Era::None)s.last_era=era;
+    s.can_start=can_start&&!loading&&era!=Era::None&&std::isfinite(seconds);s.now=seconds;
 }
 inline void SetArchiveProvider(ArchiveReader read,ArchiveWriter write,ArchiveIssueReader issue={}){
     archive_read=std::move(read);archive_write=std::move(write);archive_issue=std::move(issue);archive_view.reset();
     detail::parsed_archive.reset();detail::shown_archive_issue.clear();state={};unsaved=false;status.clear();
+    detail::session={};
 }
 inline std::string CurrentArchiveIssue(){
     try{return archive_issue?archive_issue():std::string{};}catch(...){return {};}
@@ -36,25 +78,59 @@ inline std::string StatusWithArchiveIssue(std::string fallback){
     const auto issue=CurrentArchiveIssue();return issue.empty()?std::move(fallback):issue;
 }
 inline bool Refresh(){
+    auto& session=detail::session;
     const auto previous_generation=archive_view?archive_view->generation:0;
     const auto clear=[](){archive_view.reset();detail::parsed_archive.reset();state={};unsaved=false;};
-    if(!initialized||!archive_read){clear();return false;}
+    if(!initialized||session.loading){clear();return false;}
     const auto issue=CurrentArchiveIssue();
     if(!issue.empty())status=issue;
     else if(!detail::shown_archive_issue.empty()&&status==detail::shown_archive_issue)status.clear();
     detail::shown_archive_issue=issue;
-    const auto unavailable=[&](){clear();status=issue.empty()?i18n::Text("Current save archive is not ready.","当前存档档案尚未就绪。"):issue;return false;};
+    const auto unavailable=[&](){
+        clear();
+        status=issue.empty()?i18n::Text("Current save archive is not ready.","当前存档档案尚未就绪。"):issue;
+        if(!session.observed||session.era==Era::None||current_era!=session.era)return false;
+        if(!session.temporary){
+            if(!session.can_start||(session.had_archive&&!session.last_known))return false;
+            if(!session.missing_since)session.missing_since=session.now;
+            if(session.now-*session.missing_since<2.)return false;
+            session.temporary=session.last_known.value_or(State{});
+            session.id=++detail::sequence;session.won=false;
+            detail::ReportSession(detail::SessionWarning());
+        }
+        if(issue.empty())status=detail::SessionWarning();
+        state=*session.temporary;return true;
+    };
     try{
-        const auto view=archive_read();
+        const auto view=archive_read?archive_read():std::nullopt;
         if(!view||!view->generation)return unavailable();
+        if(session.observed&&session.generation&&session.generation!=view->generation)return unavailable();
         if(archive_view&&detail::parsed_archive&&archive_view->generation==view->generation&&
-           archive_view->encoded==view->encoded){
+           archive_view->encoded==view->encoded&&view->writable&&archive_write){
+            if(session.observed&&!session.had_archive){
+                session.had_archive=true;
+                if(session.generation==view->generation)session.last_known=*detail::parsed_archive;
+            }
             state=*detail::parsed_archive;unsaved=false;return true;
         }
         const auto parsed=State::Decode(view->encoded);
         if(!parsed)return unavailable();
+        if(session.observed){
+            session.had_archive=true;
+            if(session.generation==view->generation)session.last_known=*parsed;
+            else session.last_known.reset();
+        }
+        if(!view->writable||!archive_write)return unavailable();
+        const bool replaced_wins=session.temporary&&session.won;
+        session.temporary.reset();session.id=0;session.won=false;session.missing_since.reset();
         if(previous_generation!=view->generation&&issue.empty())status.clear();
-        archive_view=view;detail::parsed_archive=*parsed;state=*parsed;unsaved=false;return true;
+        archive_view=view;detail::parsed_archive=*parsed;state=*parsed;unsaved=false;
+        if(replaced_wins){
+            status=i18n::Text("Saved race progress restored. Session-only results have ended.",
+                "已恢复此存档的赛程，本次临时赛果已结束。");
+            detail::ReportSession(status);
+        }
+        return true;
     }catch(...){return unavailable();}
 }
 // Never retry an old cached state into a later loaded world. The archive writer
@@ -62,11 +138,11 @@ inline bool Refresh(){
 inline bool Commit(const State& replacement){
     if(!archive_view||!archive_write)return false;
     const auto expected=*archive_view;const auto bytes=replacement.Encode();
-    if(!Refresh()||archive_view->generation!=expected.generation||archive_view->encoded!=expected.encoded)return false;
+    if(!Refresh()||!archive_view||archive_view->generation!=expected.generation||archive_view->encoded!=expected.encoded)return false;
     bool accepted=false;
     try{accepted=archive_write(expected.generation,expected.encoded,bytes);}catch(...){}
     const bool ready=Refresh();
-    return accepted&&ready&&archive_view->generation==expected.generation&&archive_view->encoded==bytes;
+    return accepted&&ready&&archive_view&&archive_view->generation==expected.generation&&archive_view->encoded==bytes;
 }
 inline std::function<bool(Era)> membership_provider;
 inline std::function<void(std::optional<Race>)> notice_handler;
@@ -80,43 +156,49 @@ inline Era ObserveEra(){
     return player&&ENTITY::DOES_ENTITY_EXIST(player)?world::ProtagonistOf(ENTITY::GET_ENTITY_MODEL(player)):Era::None;
 }
 inline Era RealEra(){return initialized?current_era:ObserveEra();}
-inline bool HonoraryMembershipEligible(Era era){return initialized&&Refresh()&&era==RealEra()&&state.HonoraryMembershipEligible(era);}
+inline bool HonoraryMembershipEligible(Era era){return initialized&&Refresh()&&archive_view&&era==RealEra()&&state.HonoraryMembershipEligible(era);}
 inline void Initialize(const std::string&,std::function<void(const std::string&)> logger){
     // The old global progress.ini is deliberately neither read nor written.
-    initialized=true;state={};unsaved=false;archive_view.reset();log=std::move(logger);status.clear();current_era=ObserveEra();Refresh();
+    detail::session={};initialized=true;state={};unsaved=false;archive_view.reset();log=std::move(logger);status.clear();current_era=ObserveEra();Refresh();
 }
 inline bool Open(std::string_view key){
     if(!initialized)return true; // Isolated native diagnostic fixtures only.
     if(!Refresh())return false;
     const auto race=Find(key);return race&&state.Open(RealEra(),*race);
 }
-inline bool Betting(){return !initialized||(Refresh()&&EffectiveBetting(RealEra()));}
+inline bool Betting(){return !initialized||(Refresh()&&archive_view&&EffectiveBetting(RealEra()));}
 inline bool Camp(){return !initialized||(Refresh()&&state.Camp(RealEra()));}
 inline void ClearHonoraryQualification(){
-    if(!initialized||!Refresh())return;
+    if(!initialized||!Refresh()||!archive_view)return;
     auto replacement=state;
     if(!replacement.ClearHonoraryQualification(RealEra()))return;
     if(Commit(replacement)){if(log)log("honorary membership qualification cleared in current archive");}
     else status=StatusWithArchiveIssue(i18n::Text("Current save archive did not accept the change.","当前存档档案未接受此更改。"));
 }
-inline void Win(std::string_view key,bool practice,bool substituted_host){
-    if(!initialized||!Refresh())return;
+inline void Win(std::string_view key,bool practice,bool substituted_host,std::uint64_t entry_session=0){
+    if(!initialized||!Refresh()||SessionId()!=entry_session)return;
     const auto race=Find(key);const auto era=RealEra();
     if(!race||era==Era::None)return;
     const auto before=state.For(era);auto replacement=state;
     if(!replacement.Win(era,*race,practice,substituted_host))return;
-    const bool saved=Commit(replacement);
-    status=StatusWithArchiveIssue(i18n::Text(saved?"Victory recorded.":"Current save archive did not accept the victory.",saved?"胜绩已记入赛程。":"当前存档档案未接受此胜绩。"));
+    bool saved=false;
+    if(entry_session){
+        detail::session.temporary=replacement;detail::session.won=true;state=replacement;saved=true;
+    }else {
+        saved=Commit(replacement);
+        status=StatusWithArchiveIssue(i18n::Text(saved?"Victory recorded.":"Current save archive did not accept the victory.",saved?"胜绩已记入赛程。":"当前存档档案未接受此胜绩。"));
+    }
     if(saved&&notice_handler){
         const auto opened=state.For(era).unlocked&~before.unlocked;
         for(std::size_t i=0;i<kKeys.size();++i)if(opened.test(i))notice_handler(static_cast<Race>(i));
-        if(!before.honorary&&state.HonoraryMembershipEligible(era))notice_handler(std::nullopt);
+        if(!entry_session&&!before.honorary&&state.HonoraryMembershipEligible(era))notice_handler(std::nullopt);
     }
     if(log)log("progression victory station="+std::string(key)+" accepted="+std::to_string(saved));
 }
 inline ActionResult Perform(Action action,bool busy){
     if(!initialized||action==Action::None)return ActionResult::Ignored;
     const bool ready=Refresh();const auto era=RealEra();
+    if(ready&&SessionId()){status=detail::SessionWarning();return ActionResult::Blocked;}
     const auto report=[&](ActionResult result){
         if(log)log("race progression action="+std::to_string(static_cast<int>(action))+" result="+std::to_string(static_cast<int>(result))+" archive_ready="+std::to_string(archive_view.has_value()));
         return result;
@@ -147,13 +229,18 @@ inline ActionResult Perform(Action action,bool busy){
     status=StatusWithArchiveIssue(std::move(status));
     return report(ActionResult::Applied);
 }
-inline void Tick(double){current_era=ObserveEra();if(initialized)Refresh();}
+inline void Tick(double,Era era){current_era=era;if(initialized)Refresh();}
+inline void Tick(double seconds){Tick(seconds,ObserveEra());}
 inline std::string CountSummary(bool victories){
     const auto era=RealEra();if(!initialized||era==Era::None||!Refresh())return "--";
     std::size_t total=0,count=0;const auto& entries=victories?state.For(era).won:state.For(era).unlocked;
     for(std::size_t i=0;i<kKeys.size();++i)if(Eligible(era,static_cast<Race>(i))){++total;if(entries.test(i))++count;}
     return std::string(victories?i18n::Text("Won ","获胜 "):i18n::Text("Open ","开放 "))+std::to_string(count)+"/"+std::to_string(total);
 }
-inline std::string Summary(){return CountSummary(false);}
+inline std::string Summary(){
+    auto summary=CountSummary(false);
+    if(SessionId()&&summary!="--")summary+=i18n::Text(" (session only)","（仅本次）");
+    return summary;
+}
 inline std::string WinSummary(){return CountSummary(true);}
 } // namespace horse_races::progression::runtime

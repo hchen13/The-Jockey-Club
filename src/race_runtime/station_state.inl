@@ -238,6 +238,17 @@ characters::Id FixedRaceCharacter(const OriginalRaceVariant* site) {
 }
 
 wager::Ledger g_fixed_wager;
+struct FixedRaceEntry {
+    std::uint64_t session, timeline;
+    progression::Era era;
+};
+std::optional<FixedRaceEntry> g_fixed_entry;
+bool SessionRace() { return g_fixed_entry && g_fixed_entry->session != 0; }
+bool SameRaceCampaign() {
+    return !g_fixed_entry || (g_fixed_entry->session == progression::runtime::SessionId() &&
+        g_fixed_entry->timeline == horse_ledger::runtime::ObservedTimeline() &&
+        g_fixed_entry->era == progression::runtime::RealEra());
+}
 std::uint64_t g_race_cash_timeline = 0, g_cash_timeline = 0;
 int g_fixed_stake_cents = 1000;
 bool g_fixed_practice = true;

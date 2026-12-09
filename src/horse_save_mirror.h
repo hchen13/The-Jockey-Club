@@ -16,11 +16,13 @@ public:
         std::shared_ptr<const horse_ledger::Frozen> frozen;
         std::uint64_t request_tick_ms{}, request_sequence{};
         std::uint32_t pack_counter{};
+        std::wstring directory;
     };
 private:
     horse_ledger::binding::Detector detector_;
     std::optional<Observation> latest_;
     std::shared_ptr<const horse_ledger::Frozen> mirror_;
+    std::wstring mirror_directory_;
     std::uint64_t mutation_tick_{}, mirror_sequence_{}, invalidation_sequence_{};
     std::uint64_t largest_epoch_{}, largest_mutation_{}, forbidden_epoch_{};
     bool have_epoch_{}, forbid_epoch_{};
@@ -35,7 +37,7 @@ public:
     // Call Revoke before every possible world/economic/ledger mutation, and
     // republish only once the operation is complete and the coordinator is bound.
     bool Offer(std::shared_ptr<const horse_ledger::Frozen> frozen,
-               std::uint64_t expected_sequence,std::uint64_t mutation_tick){
+               std::uint64_t expected_sequence,std::uint64_t mutation_tick,const std::wstring& directory={}){
         if(!latest_||!latest_->healthy||!expected_sequence||
            latest_->sequence!=expected_sequence||expected_sequence<invalidation_sequence_||
            latest_->raw.pending||latest_->raw.load_state||latest_->raw.save_state||latest_->raw.disk_state||
@@ -46,11 +48,12 @@ public:
               (frozen->epoch==largest_epoch_&&frozen->mutation<largest_mutation_))))return false;
         if(have_epoch_&&frozen->epoch!=largest_epoch_)packs_.clear();
         largest_epoch_=frozen->epoch;largest_mutation_=frozen->mutation;have_epoch_=true;
-        mirror_=std::move(frozen);mutation_tick_=mutation_tick;mirror_sequence_=expected_sequence;
+        mirror_=std::move(frozen);mirror_directory_=directory;mutation_tick_=mutation_tick;mirror_sequence_=expected_sequence;
         return true;
     }
     // Existing freezes precede this mutation and must retain their exact data.
     void Revoke(){mirror_.reset();}
+    void DiscardWorld(){Invalidate(LatestSequence(),true);}
     void Observe(const Observation& observation){
         const auto actions=detector_.Consume(observation);
         using horse_ledger::binding::Kind;
@@ -68,7 +71,7 @@ public:
                     observation.raw.operation!=6&&observation.raw.operation!=7)||
                    mutation_tick_>=action.tick_ms||mirror_sequence_>=action.sequence)break;
                 if(packs_.size()>=MaxPacks&&!packs_.contains(action.pack_counter))packs_.clear();
-                packs_.insert_or_assign(action.pack_counter,Capture{mirror_,action.tick_ms,action.sequence,action.pack_counter});
+                packs_.insert_or_assign(action.pack_counter,Capture{mirror_,action.tick_ms,action.sequence,action.pack_counter,mirror_directory_});
                 break;
             default:break;
             }
@@ -80,7 +83,7 @@ public:
     }
     bool Valid(const Capture& capture)const{
         const auto current=Find(capture.pack_counter);
-        return current&&current->frozen==capture.frozen&&
+        return current&&current->frozen==capture.frozen&&current->directory==capture.directory&&
             current->request_sequence==capture.request_sequence&&
             current->request_tick_ms==capture.request_tick_ms;
     }

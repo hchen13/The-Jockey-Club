@@ -101,7 +101,9 @@ void DrawProgressPage() {
          tr::Text("Unlock","解锁"),tr::Text("Unlock","解锁"),tr::Text("Revert","回退")},progress_selected,
         "",.055F);
     Text(progress_summary+(progress_victories.empty()?"":"  |  "+progress_victories),.493F,.365F,.22F);
-    Text(progress_status.empty()?tr::Text("Reset affects both campaigns; horse records are retained.","重置作用于两位主角的赛程，保留马匹战绩。"):progress_status.c_str(),.493F,.402F,.20F);
+    const auto detail=progress_status.find('\n');
+    Text(progress_status.empty()?tr::Text("Reset affects both campaigns; horse records are retained.","重置作用于两位主角的赛程，保留马匹战绩。"):progress_status.substr(0,detail),.493F,.402F,.20F);
+    if(detail!=std::string::npos)Text(progress_status.substr(detail+1),.493F,.423F,.20F);
     Text(tr::Text("UP/DOWN: row  ENTER: act  BACK: return  F11: close","上下选项｜回车执行｜退格返回｜F11 关闭"),.493F,.450F,.21F);
 }
 void DrawMusicPage() {

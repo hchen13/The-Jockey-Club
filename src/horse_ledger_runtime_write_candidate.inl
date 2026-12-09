@@ -99,7 +99,7 @@ __declspec(noinline) void HandleWriteCandidate(const binding::Action& action) {
     // identical payload AND native bytes under the same capability fence.
     const auto adopt=[&](const auto& existing){
         if(existing.status!=LookupStatus::Loaded||!existing.binding||!existing.snapshot||
-           existing.binding->game_sha256!=disk->sha256||
+           existing.binding->game_sha256!=disk->sha256||(frozen.first_install&&existing.snapshot->parent!=frozen.parent)||
            existing.snapshot->wins!=frozen.wins||existing.snapshot->sales!=frozen.sales||
            existing.snapshot->memberships!=frozen.memberships||existing.snapshot->progression!=frozen.progression||
            !fence())return false;
@@ -108,11 +108,13 @@ __declspec(noinline) void HandleWriteCandidate(const binding::Action& action) {
         if(!s.store->HoldSnapshot(*existing.snapshot,error)||!fence())return false;
         snapshot=*existing.snapshot;pairing=*existing.binding;return true;
     };
+    bool denied=false;
     auto result=adopt(prior)?WriteResult::AlreadyPresent:
-        s.store->PublishSlot(snapshot,pairing,prior.binding,error,fence);
+        (frozen.first_install&&prior.binding?WriteResult::Conflict:s.store->PublishSlot(snapshot,pairing,prior.binding,error,fence,&denied));
     if(result==WriteResult::Conflict&&adopt(s.store->LookupSlot(s.profile,action.slot)))
         result=WriteResult::AlreadyPresent;
     if(result==WriteResult::Error||result==WriteResult::Conflict){
+        if(denied)s.archive_read_only=true;
         WarnArchiveSave();
         Log("save archive publish rejected; working state retained: "+error);return;
     }
@@ -122,7 +124,7 @@ __declspec(noinline) void HandleWriteCandidate(const binding::Action& action) {
     }
     s.active_slot=pairing;
     s.cache[action.slot]=disk;
-    s.archive_issue.clear();
+    s.archive_read_only=false;s.archive_issue.clear();
     RefreshArchivePins("save publication complete");
     Log("snapshot candidate saved slot="+std::to_string(action.slot)+" sha="+disk->sha256+
         " completion_evidence="+(completed?std::string("background"):std::string("synchronous"))+

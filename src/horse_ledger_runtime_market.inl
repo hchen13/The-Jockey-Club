@@ -113,7 +113,7 @@ SaleCompletion CommitSale(const MarketQuote& preview,int horse,
     TransactionPins pins{s,quote.revision,quote.sale.event_id};
     if(!RefreshArchivePins("sale transaction"))return {false,false,"Could not retain the sale archive. No sale was attempted."};
     const auto journal=[&](SaleStage stage){
-        const auto result=s.store->SaleJournal(quote.revision,quote.sale,stage,reason);
+        const auto result=pins.owner.SaleJournal(quote.revision,quote.sale,stage,reason);
         if(result==WriteResult::Error||result==WriteResult::Conflict)WarnArchiveSave();
         return result==WriteResult::Written; // A previous attempt is NEVER replayed.
     };
@@ -271,7 +271,7 @@ MembershipCompletion PurchaseMembership(SellerEra expected,const std::function<b
     if(!RefreshArchivePins("membership transaction"))return {false,false,"Could not retain the membership archive. No fee was charged."};
     bool entered=false;
     const auto journal=[&](MembershipStage stage){
-        const auto result=s.store->MembershipJournal(revision,member,stage,reason);
+        const auto result=pins.owner.MembershipJournal(revision,member,stage,reason);
         if(result==WriteResult::Error||result==WriteResult::Conflict)WarnArchiveSave();
         return result==WriteResult::Written;
     };

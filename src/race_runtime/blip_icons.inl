@@ -157,6 +157,13 @@ void TickFixedIconSetting()
     const auto now = Clock::now();
     if (!g_fixed_race_enabled || now < g_fixed_icon_settings_poll) return;
     g_fixed_icon_settings_poll = now + std::chrono::seconds(1);
+    // A save load can discard map handles while the script's station state survives.
+    for (auto& station : g_stations) {
+        if (station.start_blip && !MAP::DOES_BLIP_EXIST(station.start_blip)) {
+            station.start_blip = 0;
+            station.icon_sprite = 0;
+        }
+    }
     const bool enabled = LoadFloat("FixedRaceOnlineIcon", "1", 0.0F, 1.0F, 1.0F) >= 0.5F;
     if (enabled != g_fixed_online_icon_enabled) {
         g_fixed_online_icon_enabled = enabled;

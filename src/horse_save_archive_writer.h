@@ -18,9 +18,11 @@ inline horse_ledger::WriteResult PublishCapturedArchive(const horse_ledger::Froz
     const auto prior=store.LookupSlot(frozen.parent.profile,evidence.slot);
     if(prior.status!=LookupStatus::Loaded&&prior.status!=LookupStatus::Missing){error=prior.error;return WriteResult::Error;}
     if(prior.binding&&prior.binding->game_sha256==evidence.sha256&&prior.snapshot&&
+       (!frozen.first_install||prior.snapshot->parent==frozen.parent)&&
        prior.snapshot->wins==snapshot.wins&&prior.snapshot->sales==snapshot.sales&&
        prior.snapshot->memberships==snapshot.memberships&&prior.snapshot->progression==snapshot.progression)
         return WriteResult::AlreadyPresent;
+    if(frozen.first_install&&prior.binding){error="first install cannot replace another archive";return WriteResult::Conflict;}
     if(prior.binding&&prior.binding->generation==std::numeric_limits<std::uint64_t>::max()){
         error="background archive generation exhausted";return WriteResult::Error;}
     SlotBinding binding{snapshot.revision,evidence.slot,evidence.sha256,prior.binding?prior.binding->generation+1:1};

@@ -87,6 +87,7 @@ struct Frozen {
     std::vector<Membership> memberships;
     std::optional<std::string> progression;
     std::shared_ptr<const FrozenCapture> capture; // issued only by Ledger::Freeze
+    bool first_install{}; // Until this session is paired, existing slot records cannot be replaced.
 };
 struct Summary {
     std::uint64_t official_wins{}, practice_wins{};
@@ -97,7 +98,7 @@ struct Summary {
 // Pure domain model. Confirmation/evidence are caller assertions, not native proofs.
 class Ledger {
 public:
-    bool Restore(const Snapshot&);
+    bool Restore(const Snapshot&,bool first_install=false);
     void Unbind();
     AddResult Append(const Win&, bool confirmed = false);
     AddResult MarkSold(const Sale&, bool confirmed = false);
@@ -123,6 +124,7 @@ public:
     std::optional<Cents> Quote(const Guid&, Cents base, bool allow_candidate = false) const;
 private:
     std::optional<Snapshot> active_;
+    bool first_install_{};
     std::vector<Win> wins_;
     std::vector<Sale> sales_;
     std::vector<Membership> memberships_;

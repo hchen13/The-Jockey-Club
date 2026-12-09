@@ -204,16 +204,17 @@ void TickFixedHost()
         (CampChoicePending() ||
             DistanceSquared(ENTITY::GET_ENTITY_COORDS(player, true, false),
                 ENTITY::GET_ENTITY_COORDS(g_opponent_rider, true, false)) <= 15.0F*15.0F);
-    const bool can_pay = ready && wager::ValidCash(g_fixed_stake_cents) && wager::ValidCash(g_reward_cents) &&
-        MONEY::_MONEY_GET_CASH_BALANCE() >= g_fixed_stake_cents;
-    HUD::_UI_PROMPT_SET_ENABLED(g_accept_prompt, can_pay);
+    const auto session = progression::runtime::SessionId();
+    const bool can_race = ready && (session || (wager::ValidCash(g_fixed_stake_cents) && wager::ValidCash(g_reward_cents) &&
+        MONEY::_MONEY_GET_CASH_BALANCE() >= g_fixed_stake_cents));
+    HUD::_UI_PROMPT_SET_ENABLED(g_accept_prompt, can_race);
     HUD::_UI_PROMPT_SET_ENABLED(g_decline_prompt, ready);
     PED::SET_PED_RESET_FLAG(g_opponent_rider, 184, true);
     // A camp prompt is pressed before the stake exists - it is priced from the
     // horse the host draws, and no horse is drawn while the player is only
     // looking at Arthur. So the paid race is the one place the answer can turn
     // out to be unaffordable, and it is said out loud rather than left pending.
-    if (g_camp_choice && !g_camp_practice && ready && !can_pay) {
+    if (g_camp_choice && !g_camp_practice && ready && !can_race) {
         g_camp_choice = false;
         // Two different refusals, and the player is told which: a race that
         // carries no purse at these ranks, or a purse they cannot cover. The
@@ -228,17 +229,20 @@ void TickFixedHost()
     if (!ready) return;
     // A race chosen at the camp is already answered: the player pressed at
     // Arthur, or at one of his horses, and this host is the same offer.
-    const bool camp_race=g_camp_choice && !g_camp_practice && can_pay;
+    const bool camp_race=g_camp_choice && !g_camp_practice && can_race;
     const bool camp_practice=g_camp_choice && g_camp_practice && ready;
-    const bool race_pressed = camp_race || (can_pay && HUD::_UI_PROMPT_IS_PRESSED(g_accept_prompt));
+    const bool race_pressed = camp_race || (can_race && HUD::_UI_PROMPT_IS_PRESSED(g_accept_prompt));
     const bool practice_pressed = !race_pressed && (camp_practice || HUD::_UI_PROMPT_IS_PRESSED(g_decline_prompt));
     if(camp_race || camp_practice)g_camp_choice=false;
     if (!race_pressed && !practice_pressed) return;
     g_fixed_practice = practice_pressed;
-    if(!g_fixed_wager.Begin(practice_pressed ? 0 : g_fixed_stake_cents, practice_pressed,
-        practice_pressed ? 0 : g_reward_cents))return;
+    const bool accepted = session && !practice_pressed ? g_fixed_wager.BeginUnstakedRace() :
+        g_fixed_wager.Begin(practice_pressed ? 0 : g_fixed_stake_cents, practice_pressed,
+                            practice_pressed ? 0 : g_reward_cents);
+    if(!accepted)return;
+    g_fixed_entry = FixedRaceEntry{session,horse_ledger::runtime::ObservedTimeline(),progression::runtime::RealEra()};
     g_player_mount = PED::GET_MOUNT(player);
-    Log(std::string("fixed explicit choice=") + (practice_pressed ? "practice" : "paid") +
+    Log(std::string("fixed explicit choice=") + (practice_pressed ? "practice" : session ? "session" : "paid") +
         " speed=" + std::to_string(g_opponent_speed_level) + " agreed_stake_cents=" + std::to_string(g_fixed_wager.stake)+
         "; no cash debited at start");
     AUDIO::START_AUDIO_SCENE("horse_race_scene");

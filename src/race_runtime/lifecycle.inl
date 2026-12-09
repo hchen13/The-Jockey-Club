@@ -1,6 +1,7 @@
 // Private lifecycle implementation; included by race_system.cpp.
 void ResetRaceState()
 {
+    g_fixed_entry.reset();
     g_camp_horse_dirt.reset();g_camp_horse_dirt_model=0;
     g_boundary_warning.FadeOut(CircuitNow());
     TrialEnd();
@@ -168,6 +169,12 @@ void FlushFixedCredit()
     const int amount = g_fixed_wager.pending_delta;
     const auto decision = horse_ledger::runtime::BeforePayment(amount, g_cash_timeline);
     if (decision == horse_ledger::runtime::PaymentDecision::Defer) return;
+    if (decision == horse_ledger::runtime::PaymentDecision::DiscardUnwritable) {
+        g_fixed_wager.PaymentSucceeded();
+        progression_toast::Show(i18n::Text("Race settlement","比赛结算"),horse_ledger::runtime::ArchiveIssue());
+        Log("race payment cleared because racing records are read-only");
+        return;
+    }
     if (decision == horse_ledger::runtime::PaymentDecision::Discard) {
         g_fixed_wager.PaymentSucceeded(); // Drop obsolete queued cash without touching the wallet.
         Log("race settlement discarded after timeline change cents=" + std::to_string(amount));
@@ -195,6 +202,7 @@ void SettleFixedWager(wager::Outcome outcome)
 {
     if (!CurrentRules().wagered) return;
     const bool new_settlement=g_fixed_wager.open;
+    if (new_settlement && !SameRaceCampaign()) outcome=wager::Outcome::Void;
     g_fixed_wager.Settle(outcome);
     if (new_settlement && g_fixed_wager.pending_delta != 0) {
         g_cash_timeline = g_race_cash_timeline;
@@ -203,7 +211,7 @@ void SettleFixedWager(wager::Outcome outcome)
     if(new_settlement && outcome==wager::Outcome::Win && !g_fixed_practice && !GetAutoSurveyState().running) {
         if(const auto* station=StationOf(g_variant);station && station->route)
             progression::runtime::Win(station->key,false,
-                std::string_view(FixedProfile().key)!=station->route->host);
+                std::string_view(FixedProfile().key)!=station->route->host,g_fixed_entry ? g_fixed_entry->session : 0);
     }
     if(new_settlement)g_cash_retry={};
     FlushFixedCredit();

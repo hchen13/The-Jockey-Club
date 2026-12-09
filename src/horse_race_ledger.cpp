@@ -117,9 +117,12 @@ bool Validate(const Snapshot& s, std::string* reason) {
     }
     return true;
 }
-bool Ledger::Restore(const Snapshot& snapshot) {
+bool Ledger::Restore(const Snapshot& snapshot,bool first_install) {
     Unbind();
     if (!Validate(snapshot)) return false;
+    if(first_install&&(snapshot.evidence!=Evidence::EmptyBaseline||snapshot.parent||!snapshot.wins.empty()||
+        !snapshot.sales.empty()||!snapshot.memberships.empty()))return false;
+    first_install_=first_install;
     active_ = snapshot;
     wins_ = snapshot.wins;
     sales_ = snapshot.sales;
@@ -196,6 +199,7 @@ bool Ledger::SetProgression(std::string value){
 std::optional<Frozen> Ledger::Freeze() const {
     if (!active_) return std::nullopt;
     Frozen frozen{epoch_,mutation_,active_->revision,wins_,sales_,memberships_,progression_};
+    frozen.first_install=first_install_;
     frozen.capture=std::make_shared<const FrozenCapture>(this,capture_epoch_,frozen);
     return frozen;
 }
@@ -203,7 +207,7 @@ bool Ledger::CanAcceptSaved(const Frozen& f)const{
     if(!active_||!f.capture||f.capture->issuer!=this||f.capture->epoch!=capture_epoch_||
        f.epoch!=epoch_||f.parent!=active_->revision||f.mutation>mutation_)return false;
     const auto& issued=f.capture->payload;
-    if(f.epoch!=issued.epoch||f.mutation!=issued.mutation||f.wins!=issued.wins||
+    if(f.first_install!=issued.first_install||f.epoch!=issued.epoch||f.mutation!=issued.mutation||f.wins!=issued.wins||
        f.sales!=issued.sales||f.memberships!=issued.memberships||f.progression!=issued.progression)return false;
     return true;
 }
@@ -211,6 +215,7 @@ bool Ledger::AcceptSaved(const Frozen& f,const Revision& revision,Evidence evide
     if(!CanAcceptSaved(f))return false;
     Snapshot saved{revision,f.parent,evidence,f.wins,f.sales,f.memberships,f.progression};
     if(!Validate(saved)||revision.profile!=active_->revision.profile)return false;
+    first_install_=false;
     active_=std::move(saved); // Never roll current working state back to a past capture.
     return true;
 }

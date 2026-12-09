@@ -99,6 +99,13 @@ struct Ledger {
     bool open = false;
     bool practice = false;
     bool CanBegin() const { return !open && pending_delta == 0; }
+    bool BeginUnstakedRace() {
+        if (!CanBegin()) return false;
+        stake = net_reward = 0;
+        practice = false;
+        open = true;
+        return true;
+    }
     bool Begin(int stake_cents, bool free_practice, int reward_cents = -1)
     {
         if (reward_cents==-1) reward_cents=stake_cents;

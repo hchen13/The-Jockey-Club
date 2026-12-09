@@ -81,7 +81,7 @@ std::string RewardLabel()
 
 bool QueueRaceVictory()
 {
-    if((CurrentRules().Hosted() && g_fixed_practice) || GetAutoSurveyState().running)return false;
+    if((CurrentRules().Hosted() && (g_fixed_practice || !SameRaceCampaign())) || GetAutoSurveyState().running)return false;
     if(g_victory_toast_queued)return true;
     const auto* station=StationOf(g_variant);
     auto text=progression::Victory(station?progression::Find(station->key):std::nullopt,i18n::Chinese());
@@ -110,7 +110,7 @@ void GrantRaceReward()
 
 void FinishRace(bool player_won)
 {
-    horse_ledger::runtime::Outcome(player_won);
+    if (!SessionRace()) horse_ledger::runtime::Outcome(player_won);
     // A lost open race on a recorded line leaves the player still riding to
     // the finish for the result scene: keep the line and the finish marker as
     // guidance until they get there or the host departs. The winner's line and
@@ -145,7 +145,10 @@ void FinishRace(bool player_won)
         ShowLocalizedObjective("HORSE_RACE_LOST");
     }
     Log(player_won ? "result: player won" : "result: opponent won");
-    if (CurrentRules().wagered && !victory_toast) {
+    if (SessionRace() && !g_fixed_practice && !victory_toast) {
+        ShowObjective(i18n::Text(player_won ? "You won the race." : "You lost the race.",
+            player_won ? "你赢了这场比赛。" : "你输了这场比赛。"));
+    } else if (CurrentRules().wagered && !victory_toast) {
         ShowObjective(g_fixed_practice ? i18n::Text(player_won ? "You won the practice race. No wager was made." : "You lost the practice race. No wager was made.",
             player_won ? "你赢下了练习赛，本场没有下注。" : "你输掉了练习赛，本场没有下注。") :
             std::string(i18n::Text(player_won ? "You won the race and earned $" : "You lost the race. Your stake of $",
@@ -161,7 +164,7 @@ void FinishRace(bool player_won)
 void WinRaceForOpponentAccident(const std::string& reason)
 {
     if (g_state != State::Racing) return; // A settled accident cannot pay twice.
-    horse_ledger::runtime::Outcome(true, true);
+    if (!SessionRace()) horse_ledger::runtime::Outcome(true, true);
     RemoveBlip(g_opponent_blip);
     StopNavigation();
     ReleaseMissionFlag();
@@ -170,7 +173,9 @@ void WinRaceForOpponentAccident(const std::string& reason)
     const bool victory_toast=QueueRaceVictory();
     GrantRaceReward();
     if(!victory_toast)ShowLocalizedObjective("HORSE_RACE_WON");
-    if (CurrentRules().wagered && !victory_toast) {
+    if (SessionRace() && !g_fixed_practice && !victory_toast) {
+        ShowObjective(i18n::Text("Your rival is out. You won the race.", "对手退出比赛，你赢了。"));
+    } else if (CurrentRules().wagered && !victory_toast) {
         ShowObjective(g_fixed_practice ?
             i18n::Text("Your rival is out. You won the practice race. No wager was made.", "对手退出比赛，你赢了练习赛。本场没有下注。") :
             std::string(i18n::Text("Your rival is out. You won $", "对手退出比赛，你净赢 $")) +
@@ -214,7 +219,7 @@ void FinishCircuitDisqualification(circuit::Outcome outcome)
         " result="+(tied?std::string("void"):(won?std::string("player won"):std::string("player lost"))));
     RemoveBlip(g_opponent_blip);StopNavigation();ReleaseMissionFlag();StopRaceAudio(true);
     g_player_won=won;
-    horse_ledger::runtime::Outcome(won);
+    if (!SessionRace()) horse_ledger::runtime::Outcome(won);
     if(won)QueueRaceVictory();
     SettleFixedWager(tied?wager::Outcome::Void:(won?wager::Outcome::Win:wager::Outcome::Loss));
     // Keep the objective about what happened. Settlement already displays the

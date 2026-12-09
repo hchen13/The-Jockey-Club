@@ -33,10 +33,10 @@ Bytes ReadOwnedFile(HANDLE file,std::size_t maximum=kMax){
 void FinishArchiveCommit(const std::filesystem::path& ready,const std::filesystem::path& target,const Bytes& expected){
     Handle file{CreateFileW(ready.c_str(),GENERIC_READ|GENERIC_WRITE|DELETE,FILE_SHARE_READ,
         nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_WRITE_THROUGH,nullptr)};
-    Need(file.h!=INVALID_HANDLE_VALUE,"cannot lock archive commit decision");
+    NeedWrite(file.h!=INVALID_HANDLE_VALUE,"cannot lock archive commit decision");
     Need(ReadOwnedFile(file.h)==expected,"archive commit decision changed before replacement");
-    Need(RenameOwnedFile(file.h,target,true),"cannot finish previously committed archive replacement");
-    Need(FlushFileBuffers(file.h)!=0,"cannot flush completed archive replacement");
+    NeedWrite(RenameOwnedFile(file.h,target,true),"cannot finish previously committed archive replacement");
+    NeedWrite(FlushFileBuffers(file.h)!=0,"cannot flush completed archive replacement");
 }
 // Global per-installation budgets also bound newly introduced Rockstar profile
 // identities. Enumerate only on publication, never in the gameplay tick loop.

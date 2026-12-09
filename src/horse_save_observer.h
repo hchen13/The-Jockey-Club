@@ -48,6 +48,7 @@ void ReleaseCompletedWrite(std::uint64_t sequence);
 bool OfferArchiveMirror(std::shared_ptr<const horse_ledger::Frozen>,
     std::uint64_t expected_sequence,std::uint64_t mutation_tick,const std::wstring& store_directory);
 void RevokeArchiveMirror();
+void DiscardWorldCaptures();
 // Atomic signal only: never joins/waits, including when called from DllMain.
 void RequestStop() noexcept;
 }

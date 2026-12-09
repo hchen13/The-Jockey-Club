@@ -14,14 +14,14 @@ namespace {
 void Check(bool condition,const char* why){if(!condition)throw std::runtime_error(why);}
 struct FakeArchive {
     progression::State value;
-    bool ready=true,accept=true;
+    bool ready=true,accept=true,writable=true;
     std::string issue;
     std::uint64_t generation=1;
     unsigned writes=0;
     std::function<void()> before_write;
     void Install(){progression::runtime::SetArchiveProvider(
         [this]()->std::optional<progression::runtime::ArchiveView>{
-            if(!ready)return {};return progression::runtime::ArchiveView{generation,value.Encode()};
+            if(!ready)return {};return progression::runtime::ArchiveView{generation,value.Encode(),writable};
         },[this](std::uint64_t expected,const std::string& prior,const std::string& replacement){
             ++writes;if(before_write)before_write();
             if(!ready||!accept||generation!=expected||value.Encode()!=prior)return false;
@@ -235,6 +235,66 @@ void ArchiveOwnedRefreshAndRejection(){
     Check(runtime::Summary()=="--"&&runtime::Perform(Action::UnlockAll,false)==ActionResult::Blocked,"invalid central archive progress was treated as a usable view");
     runtime::SetNoticeHandler({});runtime::SetArchiveProvider({},{});runtime::initialized=false;
 }
+void UnboundStorySessions(){
+    using namespace progression;
+    FakeArchive archive;archive.ready=false;archive.Install();runtime::Initialize("ignored",{});
+    std::vector<std::string> messages;
+    std::vector<std::optional<Race>> opened;
+    runtime::SetSessionNoticeHandler([&](const std::string& s){messages.push_back(s);});
+    runtime::SetNoticeHandler([&](std::optional<Race> next){opened.push_back(next);});
+    runtime::SetMembershipProvider([](Era){return true;});
+    auto frame=[&](double seconds,bool can_start=true,bool loading=false,Era era=Era::John,std::uint64_t timeline=0){
+        runtime::ObserveSession(timeline,era,loading,can_start,seconds);runtime::Tick(seconds,era);
+    };
+    frame(0,false);frame(20,false);frame(21);frame(22);
+    Check(!runtime::Open("emerald-valentine"),"loading or one playable frame invented a race session");
+    frame(23);
+    const auto first=runtime::SessionId();
+    Check(first&&runtime::Open("emerald-valentine")&&!runtime::Open("rhodes-vanhorn")&&messages.size()==1&&
+        runtime::Summary().find("session only")!=std::string::npos,"no playable first John duel or session warning");
+    runtime::Win("emerald-valentine",true,false,first);runtime::Win("emerald-valentine",false,true,first);
+    runtime::Win("emerald-valentine",false,false,0);
+    Check(opened.empty()&&!runtime::Open("rhodes-vanhorn"),"unofficial or previous persistent race advanced temporary campaign");
+    frame(24,false);
+    runtime::Win("emerald-valentine",false,false,first);
+    Check(runtime::Open("rhodes-vanhorn")&&opened==std::vector<std::optional<Race>>{Race::PearsonDuel}&&
+        archive.writes==0&&!runtime::Betting()&&!runtime::HonoraryMembershipEligible(Era::John),
+        "anonymous official duel failed to unlock Pearson in memory or granted archive privileges");
+    Check(runtime::Perform(Action::UnlockAll,false)==ActionResult::Blocked,"temporary session enabled save editing");
+    frame(25,false,true);Check(!runtime::Open("emerald-valentine"),"unknown world leaked during a load screen");
+    frame(26);frame(28);
+    Check(runtime::SessionId()!=first&&!runtime::Open("rhodes-vanhorn"),"two John saves shared an anonymous win");
+    const auto second=runtime::SessionId();runtime::Win("emerald-valentine",false,false,first);
+    Check(!runtime::Open("rhodes-vanhorn"),"old race settlement reached a different anonymous world");
+    runtime::Win("emerald-valentine",false,false,second);
+    archive.ready=true;
+    Check(runtime::Open("emerald-valentine")&&!runtime::SessionId()&&!runtime::Open("rhodes-vanhorn")&&
+        messages.back().find("restored")!=std::string::npos,"late authoritative archive merged or silently adopted temporary wins");
+    runtime::Win("emerald-valentine",false,false,second);
+    Check(!archive.writes&&archive.value==State{},"anonymous finisher wrote to the late archive");
+
+    archive.value.Win(Era::John,Race::MaryDuel);frame(30,true,false,Era::John,archive.generation);
+    archive.ready=false;frame(31,true,false,Era::John,archive.generation);
+    Check(!runtime::SessionId(),"brief archive outage started a fresh campaign");
+    archive.ready=true;frame(32,true,false,Era::John,archive.generation);
+    archive.writable=false;frame(33,true,false,Era::John,archive.generation);frame(35,true,false,Era::John,archive.generation);
+    const auto readonly=runtime::SessionId();
+    Check(readonly&&runtime::Open("rhodes-vanhorn"),"unwritable same-generation archive lost its campaign");
+    runtime::Win("rhodes-vanhorn",false,false,readonly);
+    frame(36,false,true,Era::John,archive.generation);Check(!runtime::Open("valentine-circuit"),"known generation exposed progress while loading");
+    frame(37,true,false,Era::John,archive.generation);
+    Check(runtime::SessionId()==readonly&&runtime::Open("valentine-circuit")&&archive.writes==0,
+        "same-generation suspension lost temporary wins or persisted them");
+    archive.ready=false;frame(38,true,false,Era::Arthur,archive.generation);frame(40,true,false,Era::Arthur,archive.generation);
+    Check(runtime::SessionId()!=readonly&&!runtime::Open("rhodes-vanhorn")&&runtime::Open("emerald-valentine"),
+        "protagonist transition carried an old temporary campaign");
+    frame(41,true,false,Era::Arthur,archive.generation+1);frame(43,true,false,Era::Arthur,archive.generation+1);
+    Check(runtime::Open("emerald-valentine")&&!runtime::Open("rhodes-vanhorn"),"new timeline inherited a temporary win");
+    const auto reentry=runtime::SessionId();runtime::Initialize("same folder",{});
+    frame(45);frame(47);Check(runtime::SessionId()&&runtime::SessionId()!=reentry,"script re-entry reused a race lease");
+    runtime::SetSessionNoticeHandler({});runtime::SetNoticeHandler({});runtime::SetMembershipProvider({});
+    runtime::SetArchiveProvider({},{});runtime::initialized=false;
+}
 void ArchiveWarningsReachF11WithoutResettingProgress(){
     using namespace progression;const auto language=i18n::language;
     for(const int selected:{0,12}){
@@ -319,6 +379,7 @@ int main(){
         const auto forged=State::Decode("TheJockeyClubProgress=1\n[John]\n[Arthur]\narthur-camp=2\narthur-camp-duel=2\nbetting=1\n");
         Check(forged && !forged->Camp(Era::Arthur) && !forged->Betting(Era::Arthur),"persisted forbidden flags defeated hard era restrictions");
         setTestNativeHandler(Native);
+        UnboundStorySessions();
         ArchiveOwnedRefreshAndRejection();
         ArchiveWarningsReachF11WithoutResettingProgress();
         const auto dir=std::filesystem::temp_directory_path()/("tjc-progress-tests-"+std::to_string(GetCurrentProcessId()));
