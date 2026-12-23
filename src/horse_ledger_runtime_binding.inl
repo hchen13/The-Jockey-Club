@@ -1,10 +1,12 @@
 // Staged save archive activation, binding action handling and observer pumping.
 // Included at the original definition site; declaration and initialization order are preserved.
 bool StageArchive(std::uint32_t slot,const std::string& game_sha) {
+    const LedgerFaultStage stage("ledger archive: read primary slot");
     auto& s=S();
     auto found=ArchiveStore(false).ResolveSlot(s.profile,slot,game_sha);
     bool recovery=false;
     if(found.status!=LookupStatus::Loaded){
+        horse_diagnostics::MarkFaultStage("ledger archive: read recovery slot");
         auto alternative=ArchiveStore(true).ResolveSlot(s.profile,slot,game_sha);
         if(alternative.status==LookupStatus::Loaded){found=std::move(alternative);recovery=true;}
         else if(found.status==LookupStatus::IoError||alternative.status==LookupStatus::IoError||
@@ -19,6 +21,7 @@ bool StageArchive(std::uint32_t slot,const std::string& game_sha) {
             found=std::move(alternative);recovery=true;
         }
     }
+    horse_diagnostics::MarkFaultStage("ledger archive: prepare restore");
     SelectArchiveStore(recovery);
     s.restore_previous=found.current_binding;
     s.create_restore=found.status==LookupStatus::Missing;
@@ -33,10 +36,12 @@ bool StageArchive(std::uint32_t slot,const std::string& game_sha) {
         s.restore_origin=recovery?"matching independent recovery archive":
             found.binding==found.current_binding?"matching slot archive":"matching previous slot archive";
     }
+    horse_diagnostics::MarkFaultStage("ledger archive: decode progression");
     if(!s.restoring || !s.restoring->progression || !progression::State::Decode(*s.restoring->progression)){
         Unbind("archive campaign invalid slot="+std::to_string(slot));return false;
     }
     std::string error;
+    horse_diagnostics::MarkFaultStage("ledger archive: retain snapshot");
     if(!s.store->HoldSnapshot(*s.restoring,error)){
         Unbind("archive baseline retention failed: "+error);return false;
     }
@@ -194,8 +199,7 @@ void Pump(bool synchronous=false,bool checkOpening=false) {
         while(!s.observations.empty()){
             const auto observation=std::move(s.observations.front());s.observations.pop_front();
             Log("observer "+Describe(observation));
-            const char* const stage=horse_diagnostics::trace.stage;
-            horse_diagnostics::MarkFaultStage("ledger pump: decode observation");
+            const LedgerFaultStage stage("ledger pump: decode observation");
             for(const auto& action:s.detector.Consume(observation)){
                 horse_diagnostics::MarkFaultStage("ledger pump: dispatch observation");
                 if(action.kind==binding::Kind::WriteRejected || action.kind==binding::Kind::Uncertain)
@@ -204,7 +208,6 @@ void Pump(bool synchronous=false,bool checkOpening=false) {
                 Handle(action,slotless);
             }
             s.handled_sequence=observation.sequence;
-            horse_diagnostics::MarkFaultStage(stage);
         }
         if(s.restoring && WorldReady()&&!Busy(save_observer::Latest()))ActivateStagedArchive();
         if(s.waiting_world && WorldReady()&&!Busy(save_observer::Latest()))s.waiting_world=false;

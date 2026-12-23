@@ -7,7 +7,7 @@ inline void JsonFrame(std::ostream& o,const NativeFrame& f,const AppliedFrame& a
     o<<",\"horizontal_kmh\":";Number(o,f.input.speed_kmh);
     auto ranks=[&](const char* name,const horse_attributes::Ranks& r){o<<",\""<<name<<"\":["<<r.speed<<','<<r.acceleration<<']';};
     ranks("raw_current",f.attributes.current);ranks("raw_base",f.attributes.entity_base);
-    ranks("raw_bonus",f.attributes.bonus);ranks("raw_model_default",f.attributes.model_default);
+    ranks("raw_bonus",f.attributes.bonus);ranks("raw_model_default",f.attributes.reported_default);
     o<<",\"desired_before_control\":";Number(o,f.input.desired_blend);
     o<<",\"current_blend_xy\":";
     if(f.current_blend_valid){o<<'[';Number(o,f.current_blend_x);o<<',';Number(o,f.current_blend_y);o<<']';}else o<<"null";

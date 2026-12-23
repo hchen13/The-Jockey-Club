@@ -79,7 +79,7 @@ void ChangeMusic(bool restore,int step=0) {
 }
 enum ProgressRow {ProgressReset,ProgressAll,ProgressNext,ProgressPrevious,kProgressRows};
 bool progress_page=false;
-int progress_selected=0;
+int progress_selected=0,progress_local_wins=-1;
 int gait_experiment_mode=0;
 bool capture_position_request=false;
 horse_races::progression::Action progress_action=horse_races::progression::Action::None;
@@ -400,7 +400,7 @@ void Initialize(const std::string& directory)
     capture_position_request=false;
     progress_action=horse_races::progression::Action::None;
     progress_summary="--";progress_victories.clear();progress_status.clear();
-    progress_page=false;progress_selected=0;
+    progress_page=false;progress_selected=0;progress_local_wins=-1;
     music_page=false;music_selected=0;music_saved=false;music_save_failed=false;
     membership_reset_confirm_until={};membership_reset_request=false;
     membership_reset_status.clear();
@@ -420,7 +420,13 @@ horse_races::ControlInput TakeControlInput(){
 }
 int PlayerGaitExperimentMode(){return gait_experiment_mode;}
 bool TakeCapturePositionRequest(){const bool result=capture_position_request;capture_position_request=false;return result;}
-void SetProgressView(const std::string& summary,const std::string& status,const std::string& victories){
+void SetProgressView(const std::string& summary,const std::string& status,const std::string& victories,int local_wins){
+    // Do not turn a queued resume into a reset when the real archive arrives.
+    if((progress_local_wins<0)!=(local_wins<0)){
+        if(progress_page){progress_page=false;selected=RowProgressPage;}
+        progress_action=horse_races::progression::Action::None;progress_selected=0;
+    }
+    progress_local_wins=local_wins;
     progress_summary=summary;progress_status=status;progress_victories=victories;
 }
 void PlayActionFeedback(bool success){

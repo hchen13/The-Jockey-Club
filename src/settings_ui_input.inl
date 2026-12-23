@@ -37,6 +37,9 @@ std::optional<bool> HandleInput(bool speed_override, const std::array<bool, kKey
                 if(pressed[5] || pressed[6])ChangeMusic(false,pressed[5]?-5:5);
                 else if(pressed[3])ChangeMusic(true);
             }
+        } else if(progress_page && !returning && progress_local_wins>=0) {
+            if(pressed[3]&&!pressed[0]&&progress_local_wins>0)
+                progress_action=horse_races::progression::Action::ResumeLocal;
         } else if(progress_page && !returning) {
             if(pressed[1])progress_selected=(progress_selected+kProgressRows-1)%kProgressRows;
             if(pressed[2])progress_selected=(progress_selected+1)%kProgressRows;

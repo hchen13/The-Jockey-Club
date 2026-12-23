@@ -119,6 +119,12 @@ WriteResult ReplaceArchive(const std::filesystem::path& target,const Bytes& byte
 }
 
 std::vector<SlotVersion> Store::ReadSlotVersions(const std::filesystem::path& path)const{
+    // Publication and enumerated entries require a committed generation.
+    auto versions=FindSlotVersions(path);
+    if(versions.empty())throw ReadIoError("cannot open snapshot",ERROR_FILE_NOT_FOUND);
+    return versions;
+}
+std::vector<SlotVersion> Store::FindSlotVersions(const std::filesystem::path& path)const{
     for(unsigned i=0;i<8;++i){
         auto pending=path;pending+=L".pending"+std::to_wstring(i);
         if(std::find(active_archive_temporaries.begin(),active_archive_temporaries.end(),pending)!=active_archive_temporaries.end())continue;
@@ -135,16 +141,10 @@ std::vector<SlotVersion> Store::ReadSlotVersions(const std::filesystem::path& pa
         Need(CanonicalCampaign(found.snapshot->progression),"slot archive campaign is invalid or noncanonical");
         return std::vector<SlotVersion>{{binding,*found.snapshot}};
     };
-    std::vector<SlotVersion> current;std::optional<ReadIoError> absent;
-    try{current=decode(Read(path));}catch(const ReadIoError& e){
-        if(e.code!=ERROR_FILE_NOT_FOUND&&e.code!=ERROR_PATH_NOT_FOUND)throw;absent=e;
-    }
+    std::vector<SlotVersion> current;
+    if(const auto bytes=ReadIfPresent(path))current=decode(*bytes);
     auto ready_path=path;ready_path+=L".ready";
-    std::optional<Bytes> ready_bytes;
-    try{ready_bytes=Read(ready_path);}catch(const ReadIoError& e){
-        if(e.code!=ERROR_FILE_NOT_FOUND&&e.code!=ERROR_PATH_NOT_FOUND)throw;
-    }
-    if(ready_bytes){
+    if(const auto ready_bytes=ReadIfPresent(ready_path)){
         const auto ready=VersionsIn(*ready_bytes);const auto& next=ready.front();
         Need(path.filename()==SlotPath(root_,next.binding.archive.profile,next.binding.slot).filename(),"foreign slot commit decision");
         if(current.empty())Need(ready.size()==1&&next.binding.generation==1,"unrooted slot commit decision");
@@ -155,7 +155,7 @@ std::vector<SlotVersion> Store::ReadSlotVersions(const std::filesystem::path& pa
         // rename before preparing another generation; generation is not reused.
         return ready;
     }
-    if(absent)throw *absent;return current;
+    return current;
 }
 LookupResult Store::Lookup(const Revision& revision)const{
     std::lock_guard lock(slot_publish_mutex);
@@ -223,7 +223,8 @@ SlotLookupResult Store::LookupSlot(const std::string& profile,std::uint32_t slot
     std::lock_guard lock(slot_publish_mutex);
     try{
         Need(Revision{profile,std::string(64,'0')}.Valid()&&slot<=15,"invalid slot address");
-        auto versions=ReadSlotVersions(SlotPath(root_,profile,slot));
+        const auto versions=FindSlotVersions(SlotPath(root_,profile,slot));
+        if(versions.empty())return {LookupStatus::Missing,{},{},"cannot open snapshot"};
         const auto& current=versions.front();
         Need(current.binding.archive.profile==profile&&current.binding.slot==slot,"foreign slot binding");
         return {LookupStatus::Loaded,current.binding,current.snapshot,{}};
@@ -236,7 +237,8 @@ SlotResolveResult Store::ResolveSlot(const std::string& profile,std::uint32_t sl
     std::lock_guard lock(slot_publish_mutex);
     try{
         Need(Revision{profile,std::string(64,'0')}.Valid()&&slot<=15&&Hex(game_sha),"invalid save resolution address");
-        const auto versions=ReadSlotVersions(SlotPath(root_,profile,slot));
+        const auto versions=FindSlotVersions(SlotPath(root_,profile,slot));
+        if(versions.empty())return {LookupStatus::Missing,{},{},{},"cannot open snapshot"};
         const auto current=versions.front().binding;
         Need(current.archive.profile==profile&&current.slot==slot,"foreign slot binding");
         for(const auto& v:versions)if(v.binding.game_sha256==game_sha)

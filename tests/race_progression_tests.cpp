@@ -295,6 +295,94 @@ void UnboundStorySessions(){
     runtime::SetSessionNoticeHandler({});runtime::SetNoticeHandler({});runtime::SetMembershipProvider({});
     runtime::SetArchiveProvider({},{});runtime::initialized=false;
 }
+void LocalResultsWithoutNativeProfile(){
+    using namespace progression;
+    namespace fs=std::filesystem;
+    const auto root=fs::temp_directory_path()/("tjc-local-progress-"+std::to_string(GetCurrentProcessId()));
+    Check(fs::create_directory(root),"local test directory collision");
+    struct Cleanup{fs::path root;~Cleanup(){
+        std::error_code ignored;
+        for(auto era:{Era::Arthur,Era::John}){
+            auto file=local::File(root,era);fs::remove(file,ignored);
+            file+=".tmp";fs::remove(file,ignored);
+        }
+        fs::remove(root,ignored);
+    }}cleanup{root};
+    FakeArchive archive;archive.ready=false;archive.issue="No readable profile";
+    auto boot=[&](Era era,std::uint64_t timeline=0){
+        archive.Install();runtime::Initialize("ignored",{});
+        runtime::SetLocalResultsRoot(root);
+        for(int t:{1,4}){
+            runtime::ObserveSession(timeline,era,false,true,t);runtime::Tick(t,era);
+        }
+    };
+    archive.Install();runtime::Initialize("ignored",{});
+    for(int t:{1,4}){
+        runtime::ObserveSession(0,Era::John,false,true,t);runtime::Tick(t,Era::John);
+    }
+    const auto pending=runtime::SessionId();
+    runtime::Win("emerald-valentine",false,false,pending);
+    Check(pending&&!runtime::LocalMode()&&!fs::exists(local::File(root,Era::John)),
+        "unresolved profile discovery created a local record");
+    runtime::SetLocalResultsRoot(root); // Only after the deferred observer failed.
+    Check(runtime::Refresh()&&runtime::SessionId()==pending&&runtime::LocalWinCount()==1&&
+        local::Read(root,Era::John)==runtime::state.john.won&&!archive.writes,
+        "late observer startup failure dropped an unpaired win");
+    fs::remove(local::File(root,Era::John));
+    boot(Era::Arthur);
+    Check(runtime::LocalMode()&&runtime::LocalWinCount()==0&&runtime::Open("emerald-valentine"),"no initial Arthur session");
+    const auto first=runtime::SessionId();
+    runtime::Win("emerald-valentine",true,false,first);
+    runtime::Win("emerald-valentine",false,true,first);
+    Check(!fs::exists(local::File(root,Era::Arthur)),"practice or debug race saved");
+    for(auto key:{"emerald-valentine","rhodes-vanhorn","valentine-circuit","veteran-trail"})
+        runtime::Win(key,false,false,first);
+    Check(runtime::LocalWinCount()==4&&runtime::Open("scarlett-meadows-bill-duel")&&!archive.writes,
+          "no-profile Arthur wins did not reach Bill");
+    boot(Era::John);
+    Check(runtime::LocalMode()&&runtime::LocalWinCount()==0&&
+        runtime::Perform(Action::ResumeLocal,false)==ActionResult::Unchanged&&!runtime::Open("rhodes-vanhorn"),
+        "Arthur results reached John");
+    const auto john=runtime::SessionId();
+    runtime::Win("emerald-valentine",false,false,first);
+    Check(!runtime::Open("rhodes-vanhorn"),"stale win crossed reload");
+    runtime::Win("emerald-valentine",false,false,john);
+    Check(runtime::LocalWinCount()==1,"John local win not saved");
+    boot(Era::Arthur);
+    Check(runtime::LocalWinCount()==4&&!runtime::Open("rhodes-vanhorn")&&
+        runtime::Perform(Action::ResumeLocal,true)==ActionResult::Blocked,"silently merged into another unknown save");
+    Check(runtime::Perform(Action::ResumeLocal,false)==ActionResult::Applied&&
+        runtime::Open("scarlett-meadows-bill-duel")&&!runtime::Open("adler-strawberry")&&
+        !runtime::Betting()&&!runtime::HonoraryMembershipEligible(Era::Arthur)&&!archive.writes,
+        "explicit local resume failed or granted archive privileges");
+    runtime::Win("scarlett-meadows-bill-duel",false,false,runtime::SessionId());
+    Check(runtime::LocalWinCount()==5&&runtime::Open("adler-strawberry"),"resume did not advance");
+    archive.ready=true;archive.issue.clear();
+    Check(runtime::Refresh()&&!runtime::LocalMode()&&!runtime::Open("rhodes-vanhorn")&&
+        runtime::Perform(Action::ResumeLocal,false)==ActionResult::Blocked&&!archive.writes&&archive.value==State{},
+        "authoritative save accepted a local import");
+    archive.ready=false;boot(Era::Arthur,99);
+    Check(!runtime::LocalMode()&&runtime::LocalWinCount()==-1,"ordinary load delay triggered local checkpoint");
+    boot(Era::Arthur);
+    runtime::Win("emerald-valentine",false,false,runtime::SessionId());
+    Check(runtime::LocalWinCount()==5&&!runtime::Open("scarlett-meadows-bill-duel"),
+        "shorter unpaired playthrough erased or silently loaded previous results");
+    for(const auto era:{Era::John,Era::Arthur}){
+        State all;
+        for(auto r:Order(era))all.Win(era,r);
+        for(std::size_t i=0;i<kKeys.size();++i)all.Win(era,static_cast<Race>(i));
+        Check(local::Replay(era,all.For(era).won)==all,"side race not restored");
+    }
+    local::Wins impossible;impossible.set(Index(Race::BillDuel));
+    Check(!local::Replay(Era::Arthur,impossible),"resume can skip locked prerequisites");
+    const auto file=local::File(root,Era::Arthur);
+    {std::ofstream bad(file,std::ios::binary|std::ios::trunc);bad<<"partial";}
+    boot(Era::Arthur);
+    runtime::Win("emerald-valentine",false,false,runtime::SessionId());
+    Check(runtime::Open("rhodes-vanhorn")&&fs::file_size(file)==7&&runtime::detail::session.local_error&&
+        !archive.writes,"corrupt local results were overwritten or blocked a temporary campaign");
+    runtime::SetArchiveProvider({},{});runtime::initialized=false;
+}
 void ArchiveWarningsReachF11WithoutResettingProgress(){
     using namespace progression;const auto language=i18n::language;
     for(const int selected:{0,12}){
@@ -381,6 +469,7 @@ int main(){
         setTestNativeHandler(Native);
         UnboundStorySessions();
         ArchiveOwnedRefreshAndRejection();
+        LocalResultsWithoutNativeProfile();
         ArchiveWarningsReachF11WithoutResettingProgress();
         const auto dir=std::filesystem::temp_directory_path()/("tjc-progress-tests-"+std::to_string(GetCurrentProcessId()));
         std::filesystem::create_directories(dir);

@@ -118,14 +118,14 @@ bool EnsurePlannedOpponentRanks(const char* stage)
     return verified;
 }
 
-void RefreshHorseCatalog()
+void RefreshHorseCatalog(bool retry_partial=false)
 {
     const Ped player=PLAYER::PLAYER_PED_ID();
     if (!player || !ENTITY::DOES_ENTITY_EXIST(player) || ENTITY::IS_ENTITY_DEAD(player) ||
         NETWORK::NETWORK_IS_SESSION_ACTIVE() || MISC::GET_MISSION_FLAG()) return;
     if(horse_catalog::runtime::Initialize(g_directory,[](const std::string& line){Log(line);}))g_catalog_ready=false;
     if (g_catalog_ready && g_catalog_player==player &&
-        (!g_horse_catalog.empty() || Clock::now()<g_catalog_retry)) return;
+        ((!retry_partial && !g_horse_catalog.empty()) || Clock::now()<g_catalog_retry)) return;
     // One identity/availability reader is shared by duels, stakes and bookies.
     // It reads metadata only; the ordinary loading pipeline verifies streaming
     // and the spawned instance before accepting money or starting the race.

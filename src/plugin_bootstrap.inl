@@ -166,7 +166,7 @@ __declspec(noinline) void InitializeScriptSession()
     horse_races::log_sink::Shared().SetFolding(LoadFloat("Telemetry","LogFold","1",0,1,1)>=.5F);
     g_sound_on = MakeCue(true);
     g_sound_off = MakeCue(false);
-    Log("The Jockey Club 1.18.3 loaded; native race BGM selections; bonding gait minimum active on sprint; "
+    Log("The Jockey Club 1.18.4 loaded; optional archive reads v2; native race BGM selections; bonding gait minimum active on sprint; "
         "isolated gait probes default off");
     horse_diagnostics::MarkFaultStage("startup: native resources");
     horse_races::cues::Load(g_paths.MainConfig().string());
@@ -221,12 +221,19 @@ __declspec(noinline) void RunInitializedScript()
     auto toast_era=horse_races::progression::runtime::RealEra();
     auto toast_timeline=horse_races::horse_ledger::runtime::Timeline();
     horse_wheel::Labels wheel_labels;
+    bool local_results_configured=false;
     for (;;) {
         horse_diagnostics::MarkFaultStage("frame: compatibility services");
         horse_races::suhm::Tick(true);
         horse_races::bonus_horse_shop::Tick();
         horse_diagnostics::MarkFaultStage("frame: horse ledger");
         horse_races::horse_ledger::runtime::Tick();
+        // Multiple profiles can delay observer startup until a unique slot
+        // is witnessed. Enable local results only on a conclusive failure.
+        if(!local_results_configured && horse_races::horse_ledger::runtime::LocalResultsAvailable()){
+            horse_races::progression::runtime::SetLocalResultsRoot(g_paths.Archives()/"LocalRacing-v1");
+            local_results_configured=true;
+        }
         horse_diagnostics::MarkFaultStage("frame: camp and progression");
         horse_races::arthur_camp::ObserveWorld();
         const auto timeline=horse_races::horse_ledger::runtime::ObservedTimeline();
@@ -251,7 +258,7 @@ __declspec(noinline) void RunInitializedScript()
         horse_races::progression::runtime::Tick(seconds,era);
         if(horse_settings::Open())horse_settings::SetProgressView(
             horse_races::progression::runtime::Summary(),horse_races::progression::runtime::status,
-            horse_races::progression::runtime::WinSummary());
+            horse_races::progression::runtime::WinSummary(),horse_races::progression::runtime::LocalWinCount());
         horse_diagnostics::Stage("settings tick");
         // The race HUD is drawn with the menu shut, so its view is pushed every frame.
         horse_settings::SetRaceLapView(horse_races::GetLapView(),horse_races::bookmaker_runtime::Active());

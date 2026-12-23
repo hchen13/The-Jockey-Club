@@ -46,7 +46,7 @@ inline bool Eligible(Era era,Race race){
     if(era==Era::John)return race!=Race::JohnBreed && race!=Race::Count;
     return race!=Race::ArthurBreed && race!=Race::ArthurDuel && race!=Race::Count;
 }
-enum class Action {None,Reset,UnlockNext,UnlockAll,LockPrevious};
+enum class Action {None,Reset,UnlockNext,UnlockAll,LockPrevious,ResumeLocal};
 enum class ActionResult {Ignored,Blocked,Unchanged,Applied};
 struct Campaign {
     std::bitset<kKeys.size()> unlocked,won;

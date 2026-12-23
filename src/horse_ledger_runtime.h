@@ -19,6 +19,8 @@ std::optional<ProgressView> ReadProgress();
 // Read-only persistent archive failure for existing UI; empty during ordinary loading.
 std::string ArchiveIssue();
 bool TakeRecoveryNotice();
+// A permanently missing profile/unsupported observer, never a load in progress.
+bool LocalResultsAvailable();
 bool WriteProgress(std::uint64_t expected_generation, const std::string& expected,
     const std::string& replacement);
 void BeginRace(int horse, Win metadata);

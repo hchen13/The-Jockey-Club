@@ -14,7 +14,7 @@
 // directory reached 71 recordings and 369 MB before anything bounded it, and
 // the log 9.5 MB. Both bounds live here, beside nothing else, so the recorder
 // and the two loggers apply the same rule: prune the recordings oldest-first
-// whenever a new one is opened, and move the log aside once it outgrows a limit.
+// on admission and when the active race needs more space. Rotate logs separately.
 namespace horse_telemetry {
 struct Retention {
     unsigned keep_files=24;                   // Newest kept, the open one included. 0: no count limit. (Compressed, a race is ~1 MB.)
@@ -91,12 +91,14 @@ inline bool ValidRecordingHandle(HANDLE file,const std::filesystem::path& path,B
     if(path.extension()==".mszip")return got>=sizeof magic && std::memcmp(prefix,magic,sizeof magic)==0;
     return got>=schema.size() && std::string_view(prefix,schema.size())==schema;
 }
-inline bool IsRecording(const std::filesystem::directory_entry& entry) {
+inline bool IsRecording(const std::filesystem::directory_entry& entry,std::uint64_t* size=nullptr) {
     if(!RecordingName(entry.path().filename().string()))return false;
     const HANDLE file=CreateFileW(entry.path().c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,
         nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
     if(file==INVALID_HANDLE_VALUE)return false;
     BY_HANDLE_FILE_INFORMATION info{};const bool valid=ValidRecordingHandle(file,entry.path(),info);
+    // Directory enumeration can report a stale size for a file still open for writing.
+    if(valid && size)*size=(static_cast<std::uint64_t>(info.nFileSizeHigh)<<32)|info.nFileSizeLow;
     CloseHandle(file);return valid;
 }
 // Oldest first by modification time, ties by name, so a prune is deterministic.
@@ -124,7 +126,9 @@ inline std::vector<Recording> ListRecordings(const std::filesystem::path& direct
 }
 // Admission is stricter than deletion: an unreadable/malformed owned name or
 // interrupted compression cannot be mistaken for free capacity.
-inline horse_races::files::DirectoryUsage RecordingUsage(const std::filesystem::path& directory) {
+inline horse_races::files::DirectoryUsage RecordingUsage(const std::filesystem::path& directory,
+    const std::filesystem::path& active={},std::uint64_t written=0) {
+    bool found=active.empty();
     horse_races::files::DirectoryUsage result;
     if(!horse_races::files::UnredirectedDirectory(directory))return result;
     std::error_code error;std::filesystem::directory_iterator it(directory,error),end;if(error)return result;
@@ -133,11 +137,15 @@ inline horse_races::files::DirectoryUsage RecordingUsage(const std::filesystem::
         const auto name=it->path().filename().string();
         if(name.ends_with(".part")&&RecordingName(name.substr(0,name.size()-5)))return result;
         if(!RecordingName(name))continue;
-        if(!IsRecording(*it))return result;
-        const auto bytes=it->file_size(error);if(error||bytes>UINT64_MAX-result.bytes)return result;
+        std::uint64_t bytes=0;
+        if(!IsRecording(*it,&bytes) || bytes>UINT64_MAX-result.bytes)return result;
+        if(!active.empty() && it->path().filename()==active.filename()) {
+            if(bytes!=written)return result;
+            found=true;
+        }
         ++result.files;result.bytes+=bytes;
     }
-    result.valid=!error;return result;
+    result.valid=found && !error;return result;
 }
 // Delete oldest-first until the directory holds at most keep_files recordings
 // and at most keep_bytes of them. `open` (a filename in that directory) is the

@@ -15,12 +15,23 @@ struct Ranks {
 struct Snapshot {
     Hash model = 0;
     Ranks model_default, current, entity_base, bonus;
+    Ranks reported_default; // Keep the unmodified native value in diagnostics.
 };
-inline Ranks ReadModelDefaults(Hash model)
+// Some model packs return 10 for a maxed attribute. The live horse exposes
+// rank 9 (display level 10). Only translate that one boundary in model data.
+// Entity ranks, bonuses, targets and write/readback guards stay strictly 0..9.
+inline Ranks EffectiveDefaults(Ranks raw) {
+    if(raw.speed==10)raw.speed=9;
+    if(raw.acceleration==10)raw.acceleration=9;
+    return raw;
+}
+inline Ranks ReadModelDefaults(Hash model,Ranks* reported=nullptr)
 {
     if (!model) return {};
-    return {invoke<int>(0x958DD43D41F89A47, model, kSpeed),
-            invoke<int>(0x958DD43D41F89A47, model, kAcceleration)};
+    const Ranks raw{invoke<int>(0x958DD43D41F89A47, model, kSpeed),
+                    invoke<int>(0x958DD43D41F89A47, model, kAcceleration)};
+    if(reported)*reported=raw;
+    return EffectiveDefaults(raw);
 }
 inline Snapshot Read(Ped horse)
 {
@@ -29,7 +40,7 @@ inline Snapshot Read(Ped horse)
     s.model = ENTITY::GET_ENTITY_MODEL(horse);
     // The older SDK misleadingly calls this argument Ped. Rockstar pause_menu
     // func_261/262 and the current native DB both pass a MODEL HASH, not a handle.
-    s.model_default = ReadModelDefaults(s.model);
+    s.model_default = ReadModelDefaults(s.model,&s.reported_default);
     s.current = {ATTRIBUTE::GET_ATTRIBUTE_RANK(horse,kSpeed), ATTRIBUTE::GET_ATTRIBUTE_RANK(horse,kAcceleration)};
     s.entity_base = {ATTRIBUTE::GET_ATTRIBUTE_BASE_RANK(horse,kSpeed), ATTRIBUTE::GET_ATTRIBUTE_BASE_RANK(horse,kAcceleration)};
     s.bonus = {ATTRIBUTE::GET_ATTRIBUTE_BONUS_RANK(horse,kSpeed), ATTRIBUTE::GET_ATTRIBUTE_BONUS_RANK(horse,kAcceleration)};

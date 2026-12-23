@@ -17,6 +17,20 @@ bool PrepareHorsePlan()
     g_plan_wait.clear();
     const auto wait=[](const char* why){g_plan_wait=why;return false;};
     if (!HorseCatalogReady()) return wait("horse catalog still building");
+    // A partially loaded catalogue can contain ordinary horses but none of
+    // Bill's mounts. Keep the offer alive and retry, without abort/respawn
+    // loops or substituting a light horse for Brown Jack.
+    if(CurrentRules().Hosted() && !CurrentRules().breed && FixedProfile().id==characters::Id::Bill) {
+        const auto ready=[](){
+            return std::any_of(g_horse_catalog.begin(),g_horse_catalog.end(),[](const auto& c){
+                return c.raw.Valid() && host_horses::Eligible(characters::Id::Bill,c.name);
+            });
+        };
+        if(!ready()){
+            if(Clock::now()>=g_catalog_retry)RefreshHorseCatalog(true);
+            if(!ready())return wait("Bill: no validated Brown Jack or draft horse yet; retrying catalogue");
+        }
+    }
     if (g_rank_lease.pending) return wait("previous rank lease still releasing");
     if (!g_extra_rivals.empty()) return wait("previous field still retiring");
     if (!g_fixed_wager.CanBegin()) return wait("previous wager still settling");
@@ -128,7 +142,7 @@ bool SelectDifficultyTier()
     const auto attributes = horse_attributes::Read(g_opponent_horse);
     const auto base = horse_attributes::ResolveNpcBase(attributes, g_attribute_backup.Find(attributes.model));
     Log("opponent attributes horse=" + std::to_string(g_opponent_horse) + " model=" + std::to_string(attributes.model) +
-        " raw modelDefault=" + horse_attributes::Pair(attributes.model_default) +
+        " raw modelDefault=" + horse_attributes::Pair(attributes.reported_default) +
         " entityCurrent=" + horse_attributes::Pair(attributes.current) +
         " entityBase=" + horse_attributes::Pair(attributes.entity_base) +
         " bonus=" + horse_attributes::Pair(attributes.bonus) + " source=" + base.source +

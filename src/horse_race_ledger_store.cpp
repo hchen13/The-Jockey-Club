@@ -107,8 +107,41 @@ SlotBinding SlotIn(const Bytes& bytes){auto payload=Unwrap("TJCSLT02",bytes);Rea
 std::recursive_mutex slot_publish_mutex;
 void OwnedDirectory(const std::filesystem::path&);
 struct ReadIoError:std::runtime_error {DWORD code;ReadIoError(const char* message,DWORD value):std::runtime_error(message),code(value){}};
-Bytes Read(const std::filesystem::path& p,std::size_t maximum=kMax){
-    Handle f{CreateFileW(p.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr)};if(f.h==INVALID_HANDLE_VALUE)throw ReadIoError("cannot open snapshot",GetLastError());BY_HANDLE_FILE_INFORMATION info{};if(!GetFileInformationByHandle(f.h,&info))throw ReadIoError("cannot inspect snapshot",GetLastError());Need(!(info.dwFileAttributes&(FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_DIRECTORY))&&info.nNumberOfLinks==1,"invalid or hard-linked snapshot file");auto n=(std::uint64_t(info.nFileSizeHigh)<<32)|info.nFileSizeLow;Need(n<=maximum,"file too large");Bytes b(static_cast<std::size_t>(n));std::size_t at=0;while(at<b.size()){DWORD got=0;auto want=static_cast<DWORD>(std::min<std::size_t>(65536,b.size()-at));if(!ReadFile(f.h,b.data()+at,want,&got,nullptr))throw ReadIoError("snapshot read failed",GetLastError());if(got!=want)throw ReadIoError("incomplete file read",ERROR_HANDLE_EOF);at+=got;}return b;
+// A missing optional record is normal. Throwing even a caught exception here
+// invokes the host's process-wide exception handlers on the script fiber.
+std::optional<Bytes> ReadIfPresent(const std::filesystem::path& path, std::size_t maximum=kMax,
+                                   DWORD* missing_code=nullptr) {
+    Handle file{CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,
+                            nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr)};
+    if(file.h==INVALID_HANDLE_VALUE){
+        const DWORD code=GetLastError();
+        if(code!=ERROR_FILE_NOT_FOUND && code!=ERROR_PATH_NOT_FOUND)
+            throw ReadIoError("cannot open snapshot",code);
+        if(missing_code)*missing_code=code;
+        return std::nullopt;
+    }
+    BY_HANDLE_FILE_INFORMATION info{};
+    if(!GetFileInformationByHandle(file.h,&info))throw ReadIoError("cannot inspect snapshot",GetLastError());
+    Need(!(info.dwFileAttributes&(FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_DIRECTORY)) && info.nNumberOfLinks==1,
+         "invalid or hard-linked snapshot file");
+    const auto size=(std::uint64_t(info.nFileSizeHigh)<<32)|info.nFileSizeLow;
+    Need(size<=maximum,"file too large");
+    Bytes bytes(static_cast<std::size_t>(size));
+    std::size_t at=0;
+    while(at<bytes.size()){
+        DWORD got=0;
+        const auto want=static_cast<DWORD>(std::min<std::size_t>(65536,bytes.size()-at));
+        if(!ReadFile(file.h,bytes.data()+at,want,&got,nullptr))throw ReadIoError("snapshot read failed",GetLastError());
+        if(got!=want)throw ReadIoError("incomplete file read",ERROR_HANDLE_EOF);
+        at+=got;
+    }
+    return bytes;
+}
+Bytes Read(const std::filesystem::path& path,std::size_t maximum=kMax){
+    DWORD missing=0;
+    auto bytes=ReadIfPresent(path,maximum,&missing);
+    if(!bytes)throw ReadIoError("cannot open snapshot",missing);
+    return std::move(*bytes);
 }
 }
 #include "horse_race_ledger_io.inl"
@@ -155,11 +188,12 @@ std::optional<StableFileHash> HashStableFile(const std::filesystem::path& path,s
     }catch(const std::exception& e){error=e.what();return std::nullopt;}
 }
 LookupResult Store::LookupLegacy(const Revision& revision)const{
-    bool ref_read=false;
     try{
         Need(revision.Valid(),"invalid revision");
-        auto ref=Read(root_/"refs"/(RefKey(revision)+".bin"));ref_read=true;
-        auto payload=Unwrap("TJCREF01",ref);Reader r{payload};Snapshot s;
+        DWORD missing=0;
+        auto ref=ReadIfPresent(root_/"refs"/(RefKey(revision)+".bin"),kMax,&missing);
+        if(!ref)return {LookupStatus::Missing,{},"cannot open snapshot (win32="+std::to_string(missing)+")"};
+        auto payload=Unwrap("TJCREF01",*ref);Reader r{payload};Snapshot s;
         s.revision=RevisionIn(r);Need(s.revision==revision,"revision mismatch");
         if(BoolIn(r))s.parent=RevisionIn(r);s.evidence=static_cast<Evidence>(r.U(4));
         const auto head=r.S();r.End();Need(Hex(head),"invalid history digest");
@@ -173,7 +207,7 @@ LookupResult Store::LookupLegacy(const Revision& revision)const{
         return {LookupStatus::Loaded,std::move(s),{}};
     }catch(const ReadIoError& e){
         const bool absent=e.code==ERROR_FILE_NOT_FOUND||e.code==ERROR_PATH_NOT_FOUND;
-        return {!ref_read&&absent?LookupStatus::Missing:absent?LookupStatus::Corrupt:LookupStatus::IoError,{},
+        return {absent?LookupStatus::Corrupt:LookupStatus::IoError,{},
             std::string(e.what())+" (win32="+std::to_string(e.code)+")"};
     }catch(const std::exception& e){return {LookupStatus::Corrupt,{},e.what()};}
 }

@@ -41,6 +41,8 @@ std::string FixedFinishName()
 }
 std::string FixedRacePromptLabel()
 {
+    if (progression::runtime::LocalWritable())
+        return i18n::Text("Race (local, no wager)", "正式赛（本地赛程，无赌注）");
     if (progression::runtime::SessionId())
         return i18n::Text("Race (session only, no wager)", "正式赛（本次游玩，无赌注）");
     // Same compact entry-stake presentation for every fixed host. Route prize

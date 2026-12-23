@@ -94,6 +94,18 @@ void DrawEncounterPage() {
     Text(tr::Text("ENTER / LEFT / RIGHT: Show/Hide   BACK: return   F11: close","回车／左右：显示或隐藏｜退格返回｜F11关闭"),left,top+.745F,.21F);
 }
 void DrawProgressPage() {
+    if(progress_local_wins>=0){
+        DrawSimplePage(tr::Text("Race Progress Control","赛马进度控制"),
+            {tr::Text("Resume local progress","继续本地赛程")},
+            {std::to_string(progress_local_wins)+tr::Text(" wins"," 场胜利")},0,
+            tr::Text("Local wins for this character only. No wagers.","仅限当前主角的本地胜场，无赌注。"),.115F);
+        Text(progress_summary+"  |  "+progress_victories,.493F,.255F,.22F);
+        const auto detail=progress_status.find('\n');
+        Text(progress_status.substr(0,detail),.493F,.29F,.20F);
+        if(detail!=std::string::npos)Text(progress_status.substr(detail+1),.493F,.315F,.20F);
+        Text(tr::Text("ENTER: resume   BACK: return   F11: close","回车继续｜退格返回｜F11 关闭"),.493F,.36F,.21F);
+        return;
+    }
     DrawSimplePage(tr::Text("Race Progress Control","赛马进度控制"),
         {tr::Text("Reset all race progress","重置所有赛马进度"),tr::Text("Unlock all","全部解锁"),
          tr::Text("Unlock next entry","解锁下一条进度"),tr::Text("Revert One Progress Step","回退一步进度")},

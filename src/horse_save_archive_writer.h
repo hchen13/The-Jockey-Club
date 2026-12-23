@@ -1,6 +1,7 @@
 #pragma once
 #include "horse_race_ledger_store.h"
 #include "horse_save_observer.h"
+#include "horse_save_location.h"
 #include <limits>
 namespace horse_races::save_observer::archive_capture {
 // Store I/O only. Caller supplies immutable authentic Freeze() data and a
@@ -10,7 +11,7 @@ inline horse_ledger::WriteResult PublishCapturedArchive(const horse_ledger::Froz
     const horse_ledger::Revision& revision,const std::function<bool()>& fence,std::string& error){
     using namespace horse_ledger;
     if(!frozen.capture||revision.profile!=frozen.parent.profile||
-       frozen.parent.profile!=std::filesystem::path(evidence.profile_directory).filename().string()){
+       frozen.parent.profile!=save_profiles::ArchiveKey(evidence.profile_directory)){
         error="background archive profile/capture mismatch";return WriteResult::Error;}
     if(!fence||!fence()){error="background archive capability expired";return WriteResult::Conflict;}
     Snapshot snapshot{revision,frozen.parent,Evidence::ObservedCandidate,

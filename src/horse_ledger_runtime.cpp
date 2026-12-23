@@ -2,7 +2,7 @@
 #include "horse_race_ledger_store.h"
 #include "horse_ledger_binding.h"
 #include "horse_save_startup_probe.h"
-#include "horse_save_profiles.h"
+#include "horse_save_location.h"
 #include "horse_individual_identity.h"
 #include "race_progression.h"
 #include "race_localization.h"
@@ -28,6 +28,13 @@
 namespace horse_races::horse_ledger::runtime {
 namespace {
 namespace fs = std::filesystem;
+// Startup can re-enter the observer and archive reader on a later script tick.
+// Restore the caller's diagnostic stage on every normal or early return.
+struct LedgerFaultStage {
+    const char* previous=horse_diagnostics::trace.stage;
+    explicit LedgerFaultStage(const char* stage){horse_diagnostics::MarkFaultStage(stage);}
+    ~LedgerFaultStage(){horse_diagnostics::MarkFaultStage(previous);}
+};
 struct Race { Win win; Revision base; std::uint64_t timeline{}; };
 struct Pack { Frozen frozen; std::uint64_t tick{}; };
 struct Loading { std::uint32_t slot{}; std::uint64_t request{}; std::optional<StableFileHash> before; };
@@ -35,7 +42,7 @@ struct State {
     bool initialized{}, enabled{}, pumping{}, sales{}, sale_in_progress{}, cash_in_progress{};
     std::uint64_t timeline{1}, mutation_tick{}, next_index{}, next_horse{}, ready_since{};
     std::uint64_t payment_timeline{}, payment_tick{};
-    bool startup_pending{};
+    bool startup_pending{},local_results{};
     bool first_use_possible{},first_use_checked{};
     std::uint64_t first_use_since{},first_use_sequence{},first_use_actor{},first_use_next_check{};
     std::vector<fs::path> legacy_locations;
@@ -366,6 +373,7 @@ void AdoptStartupProof(){
     // Only the first untouched startup can adopt this one-shot capability.
     // Manual requests/restores have precedence and never consume old startup state.
     if(!s.startup_pending)return;
+    const LedgerFaultStage stage("ledger startup: check observer");
     if(!s.enabled||s.timeline!=1||s.ledger.Active()||
         s.loading||s.restoring||s.racing||s.payment||s.sale_in_progress||s.ledger.Mutation()){
         s.first_use_possible=false;CloseStartup("runtime timeline or ledger activity superseded startup");return;
@@ -381,6 +389,7 @@ void AdoptStartupProof(){
         CloseStartup("observer failed or write/load activity overlapped "+Describe(before));return;
     }
     auto status=save_startup_probe::ProofState::NotReady;
+    horse_diagnostics::MarkFaultStage("ledger startup: take load proof");
     std::string reason;const auto proof=save_startup_probe::TakeProof(s.profile,
         before,GetTickCount64(),reason,&status,&s.first_use_possible);
     if(!proof){
@@ -388,18 +397,22 @@ void AdoptStartupProof(){
         else if(s.startup_wait!=reason){s.startup_wait=reason;Log("startup Continue waiting: "+reason);}
         return;
     }
+    horse_diagnostics::MarkFaultStage("ledger startup: refresh observation");
     Pump(true);
     const auto after=save_observer::Latest();
     if(!s.enabled||!s.startup_pending||s.timeline!=1||s.ledger.Active()||s.loading||s.restoring||!after.healthy){
         CloseStartup("another world operation superseded startup confirmation");return;
     }
+    horse_diagnostics::MarkFaultStage("ledger startup: confirm load proof");
     const auto confirmed=save_startup_probe::ConfirmProof(*proof,after,GetTickCount64());
     if(confirmed==save_startup_probe::ProofState::NotReady)return;
     if(confirmed!=save_startup_probe::ProofState::Ready||after.raw!=before.raw||after.sequence!=before.sequence){
         CloseStartup("changed while reading exact snapshot; left unbound");return;
     }
     ++s.timeline;s.packs.clear();s.opening_handled=true;
+    horse_diagnostics::MarkFaultStage("ledger startup: stage archive");
     if(!StageArchive(proof->slot,proof->sha)){CloseStartup("exact archive staging failed");return;}
+    horse_diagnostics::MarkFaultStage("ledger startup: finish handoff");
     // Confirm the one-shot capability and stage its exact source before stopping
     // acquisition. Pending hashes/readiness alone never expire this handoff.
     CloseStartup("exact source confirmed and archive staged");
@@ -410,17 +423,19 @@ void AdoptStartupProof(){
 }
 void StartProfile(const fs::path& profile){
     auto& s=S();
-    s.profile_dir=profile;s.profile=profile.filename().string();
+    s.profile_dir=profile;s.profile=save_profiles::ArchiveKey(profile);
+    if(s.profile.empty()){save_startup_probe::RequestStop();Log("save profile identity unavailable");return;}
     IndexFiles();s.next_index=GetTickCount64()+1000;
     if(!save_observer::Start(s.profile_dir.native())){
         s.archive_issue=i18n::Text("Save tracking could not start. See TheJockeyClubHorseLedger.log.",
             "存档跟踪未能启动，请查看 TheJockeyClubHorseLedger.log。");
+        s.local_results=true;
         save_startup_probe::RequestStop();Log("observer unavailable: "+save_observer::Latest().issue);return;
     }
-    s.archive_issue.clear();s.enabled=true;s.startup_pending=true;
+    s.local_results=false;s.archive_issue.clear();s.enabled=true;s.startup_pending=true;
     horse_diagnostics::MarkFaultStage("ledger init: observer pump");
     Pump();
-    horse_diagnostics::MarkFaultStage("ledger init: cold load proof");
+    horse_diagnostics::MarkFaultStage("ledger init: complete profile");
     AdoptStartupProof();
     Log("ledger ready profile="+s.profile+"; startup Continue requires one-shot exact proof; manual load remains available; sale_policy="+
         std::string(s.sales?"paired_archive_v2":"disabled"));
@@ -434,7 +449,7 @@ void TryStartupProfile(){
     if(discovery==save_startup_probe::ProofState::NotReady)return;
     const auto candidates=std::move(s.pending_profiles);s.pending_profiles.clear();
     if(discovery==save_startup_probe::ProofState::Ready){
-        for(const auto& candidate:candidates)if(candidate.filename().string()==name){
+        for(const auto& candidate:candidates)if(save_profiles::ArchiveKey(candidate)==name){
             Log("selected profile by unique witnessed startup slot: "+name);
             StartProfile(candidate);return;
         }
@@ -459,16 +474,10 @@ void Initialize(const std::string& directory,void (*log)(const std::string&),Opt
         const auto paths=runtime_paths::Resolve(directory);
         runtime_paths::EnsureDirectory(paths.Log("TheJockeyClubHorseLedger.log").parent_path());
         s.audit->Open(paths.Log("TheJockeyClubHorseLedger.log").string());
-        PWSTR documents{};
-        if(FAILED(SHGetKnownFolderPath(FOLDERID_Documents,0,nullptr,&documents))){
-            s.archive_issue=i18n::Text("Windows Documents is unavailable. Check access to your RDR2 saves and restart.",
-                "无法访问 Windows 文档文件夹。请检查 RDR2 存档的访问权限并重启游戏。");
-            save_startup_probe::RequestStop();Log("Documents folder unavailable");return;
-        }
-        const fs::path profiles=fs::path(documents)/"Rockstar Games"/"Red Dead Redemption 2"/"Profiles";
-        CoTaskMemFree(documents);
-        const std::wstring requested(options.profile.begin(),options.profile.end());
-        auto choices=save_profiles::Directories(profiles,requested);
+        const auto location=save_profiles::Locate(paths.MainConfig(),
+            std::wstring(options.profile.begin(),options.profile.end()));
+        std::error_code failure;
+        auto choices=location.Candidates(failure);
         s.store=std::make_unique<Store>(paths.Archives()/"ModArchives-v2");
         s.legacy_locations={paths.legacy?paths.ModRoot()/"data"/"archives":paths.game_root/"TheJockeyClubData",
             paths.game_root/"TheJockeyClub-data"/"archives"};
@@ -480,17 +489,22 @@ void Initialize(const std::string& directory,void (*log)(const std::string&),Opt
         // Only an actually loaded source creates its own initial slot archive.
         if(choices.size()==1){StartProfile(choices.front());return;}
         const auto config=paths.MainConfig().lexically_relative(paths.game_root).generic_string();
-        if(choices.empty()&&options.profile.empty()){
-            s.archive_issue=i18n::Text("No readable RDR2 save profile in Documents. Check Profiles folder access and restart.",
-                "文档中找不到可读取的 RDR2 玩家档案，请检查 Profiles 文件夹的访问权限并重启游戏。");
+        s.local_results=choices.empty();
+        if(choices.empty()&&options.profile.empty()&&!location.direct){
+            s.archive_issue=i18n::Text("No save profile found. Set [HorseLedger] SaveDirectory and restart.",
+                "未找到存档目录。可在 [HorseLedger] 中指定 SaveDirectory 后重启。");
+        }else if(location.direct){
+            s.archive_issue=i18n::Text("Check SaveDirectory. Select the folder containing SRDR3 files.",
+                "请检查 SaveDirectory，应指向包含 SRDR3 存档文件的文件夹。");
         }else{
-            s.archive_issue=i18n::Text("Set [HorseLedger] Profile to your 8-digit profile folder and restart.",
-                "将 [HorseLedger] 下的 Profile 设为当前存档的 8 位文件夹名并重启游戏。");
-            s.archive_issue+="\n"+config;
+            s.archive_issue=i18n::Text("Set [HorseLedger] Profile to your profile folder name and restart.",
+                "请将 [HorseLedger] 的 Profile 设为存档文件夹名后重启。");
         }
-        std::string names;
-        for(const auto& path:save_profiles::Directories(profiles))names+=" "+path.filename().string();
-        Log("profile selection: "+s.archive_issue+"; available profile folders:"+names);
+        s.archive_issue+="\n"+config;
+        Log("profile selection: "+std::string(location.direct?"SaveDirectory":"Documents")+
+            " candidates="+std::to_string(choices.size())+" error="+std::to_string(failure.value())+
+            " explicit_profile="+std::to_string(!options.profile.empty())+
+            " local_results="+std::to_string(s.local_results));
         if(choices.size()>1&&options.profile.empty()){
             s.pending_profiles=std::move(choices);TryStartupProfile();
         }else save_startup_probe::RequestStop();
@@ -523,6 +537,7 @@ void Tick() {
 }
 std::uint64_t Timeline(){if(S().enabled)Pump(true);return S().enabled?S().timeline:0;}
 std::uint64_t ObservedTimeline(){return S().enabled?S().timeline:0;}
+bool LocalResultsAvailable(){return S().local_results&&!S().enabled;}
 bool TakeRecoveryNotice(){
     auto& s=S();if(s.recovery_notice!=s.timeline||!s.ledger.Active()||s.loading||s.restoring||s.waiting_world)return false;
     s.recovery_notice.reset();return true;

@@ -389,7 +389,7 @@ void SelectAutoMount(Ped mount)
         " target=" + std::to_string(g_metrics_target_kmh) + " km/h");
     const auto attributes = horse_attributes::Read(mount);
     Log("player attribute audit horse=" + std::to_string(mount) + " model=" + std::to_string(attributes.model) +
-        " raw modelDefault=" + horse_attributes::Pair(attributes.model_default) +
+        " raw modelDefault=" + horse_attributes::Pair(attributes.reported_default) +
         " current=" + horse_attributes::Pair(attributes.current) + " entityBase=" +
         horse_attributes::Pair(attributes.entity_base) + " bonus=" + horse_attributes::Pair(attributes.bonus) +
         "; player controller still uses final current rank, not model default");

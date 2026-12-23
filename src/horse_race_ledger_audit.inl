@@ -55,18 +55,18 @@ WriteResult Store::WriteAudit(const Revision& base,const std::string& event_id,c
             const auto code=GetLastError();Need(code==ERROR_FILE_NOT_FOUND||code==ERROR_PATH_NOT_FOUND,"cannot inspect audit staging");
         }
         std::vector<AuditEntry> entries;Bytes current_bytes;std::string previous_hash;std::uint64_t generation=0;
-        try{current_bytes=Read(path,kAuditBytes);entries=AuditIn(current_bytes,base.profile,kind,previous_hash,generation);}
-        catch(const ReadIoError& e){if(e.code!=ERROR_FILE_NOT_FOUND&&e.code!=ERROR_PATH_NOT_FOUND)throw;}
+        if(auto bytes=ReadIfPresent(path,kAuditBytes)){
+            current_bytes=std::move(*bytes);
+            entries=AuditIn(current_bytes,base.profile,kind,previous_hash,generation);
+        }
         auto ready_path=path;ready_path+=L".ready";
-        std::optional<Bytes> ready_bytes;
-        try{ready_bytes=Read(ready_path,kAuditBytes);}catch(const ReadIoError& e){if(e.code!=ERROR_FILE_NOT_FOUND&&e.code!=ERROR_PATH_NOT_FOUND)throw;}
-        if(ready_bytes){
+        if(auto ready_bytes=ReadIfPresent(ready_path,kAuditBytes)){
             std::string prior;std::uint64_t next=0;
             auto recovered=AuditIn(*ready_bytes,base.profile,kind,prior,next);
             Need(generation<UINT64_MAX&&next==generation+1&&prior==(current_bytes.empty()?std::string{}:Sha256(current_bytes)),
                 "transaction commit decision does not extend current audit");
             FinishArchiveCommit(ready_path,path,*ready_bytes);
-            current_bytes=*ready_bytes;entries=std::move(recovered);generation=next;
+            current_bytes=std::move(*ready_bytes);entries=std::move(recovered);generation=next;
         }
         Need(generation<UINT64_MAX,"transaction audit generation exhausted");
         const auto pinned=[&](const AuditEntry& entry){
@@ -87,11 +87,11 @@ WriteResult Store::WriteAudit(const Revision& base,const std::string& event_id,c
                 std::vector<const char*>{".prepared",".payment-entered",".paid"};
             const auto directory=root_/(kind=="win"?"receipts":kind=="sale"?"sale-receipts":"membership-receipts");
             for(std::size_t i=0;i<suffixes.size();++i){
-                try{
-                    const auto old=Read(directory/(name+suffixes[i]));
-                    if(old!=payload){error="legacy transaction payload conflict";return WriteResult::Conflict;}
-                    if(i!=highest){error="legacy transaction stage gap";return WriteResult::Conflict;}highest=static_cast<unsigned>(i)+1;
-                }catch(const ReadIoError& e){if(e.code!=ERROR_FILE_NOT_FOUND&&e.code!=ERROR_PATH_NOT_FOUND)throw;}
+                const auto old=ReadIfPresent(directory/(name+suffixes[i]));
+                if(!old)continue;
+                if(*old!=payload){error="legacy transaction payload conflict";return WriteResult::Conflict;}
+                if(i!=highest){error="legacy transaction stage gap";return WriteResult::Conflict;}
+                highest=static_cast<unsigned>(i)+1;
             }
         }
         if(stage<=highest)return WriteResult::AlreadyPresent;

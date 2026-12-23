@@ -74,10 +74,23 @@ template<class Log> bool Initialize(const std::string& directory,Log log) {
 }
 template<class Log> std::vector<fixed_horses::Choice> Read(const std::string& directory,Log log) {
     Initialize(directory,log);
+    std::size_t available=0,read=0,translated=0;
     auto choices=current.Read([](const char* name){return MISC::GET_HASH_KEY(name);},
-        [](Hash model){return STREAMING::IS_MODEL_IN_CDIMAGE(model) && STREAMING::IS_MODEL_VALID(model) && STREAMING::IS_MODEL_A_PED(model);},
-        [](Hash model){return horse_attributes::ReadModelDefaults(model);},HUD::DOES_TEXT_LABEL_EXIST);
+        [&](Hash model){
+            const bool present=STREAMING::IS_MODEL_IN_CDIMAGE(model) && STREAMING::IS_MODEL_VALID(model) && STREAMING::IS_MODEL_A_PED(model);
+            if(present)++available;
+            return present;
+        },[&](Hash model){
+            ++read;
+            horse_attributes::Ranks reported;
+            const auto effective=horse_attributes::ReadModelDefaults(model,&reported);
+            if(effective.Valid() && effective!=reported)++translated;
+            return effective;
+        },HUD::DOES_TEXT_LABEL_EXIST);
     std::string audit="horse environment metadata_ready="+std::to_string(choices.size())+
+        " unavailable="+std::to_string(current.definitions.size()-available)+
+        " missing_labels="+std::to_string(available-read)+" invalid_ranks="+std::to_string(read-choices.size())+
+        " model_rank_10_adjusted="+std::to_string(translated)+
         "; streaming/instance still verified before entry; stable persistence not certified";
     for(const auto& c:choices) {
         const auto* labels=current.Labels(c.name);

@@ -185,9 +185,13 @@ class StreetScene {
     bool CreateClosure(const lap::Definition& d) {
         RemoveClosure(); // Never a second pair of aggregates over a first left standing.
         volume_=VOLUME::_CREATE_VOLUME_AGGREGATE_WITH_CUSTOM_NAME("TJC_Circuit_Closure");
-        if(!volume_ || !VOLUME::DOES_VOLUME_EXIST(volume_))return false;
+        if(!volume_ || !VOLUME::DOES_VOLUME_EXIST(volume_)){
+            error="course spawn restriction volume unavailable";return false;
+        }
         road_volume_=VOLUME::_CREATE_VOLUME_AGGREGATE_WITH_CUSTOM_NAME("TJC_Circuit_Road");
-        if(!road_volume_ || !VOLUME::DOES_VOLUME_EXIST(road_volume_))return false;
+        if(!road_volume_ || !VOLUME::DOES_VOLUME_EXIST(road_volume_)){
+            error="road avoidance volume unavailable";return false;
+        }
         const std::vector<const std::vector<Vector3>*> sections=d.single_loop?
             std::vector<const std::vector<Vector3>*>{&d.shared}:
             std::vector<const std::vector<Vector3>*>{&d.entry,&d.shared,&d.returning,&d.finish};
@@ -218,7 +222,17 @@ class StreetScene {
         // already-running protected shop/story scenarios (no CANCEL_ACTIVE bit).
         scenario_block_=static_cast<int>(PED::_ADD_SCENARIO_BLOCKING_VOLUME(road_volume_,false,4|8));
         scenario_owned_=PED::_IS_SCENARIO_BLOCKING_AREA_VALID(scenario_block_);
-        if(!scenario_owned_)return false;
+        if(!scenario_owned_){
+            // A missing roadside-scenario filter need not stop a continuously
+            // guarded trip. Require both population volumes and keep both
+            // blackout sweeps, the countdown guard and live traffic checks.
+            // Never release an unvalidated handle or clear other scripts' areas.
+            const bool guarded_trip=d.single_trip && continuous_ && !spectators_ &&
+                VOLUME::DOES_VOLUME_EXIST(volume_) && VOLUME::DOES_VOLUME_EXIST(road_volume_);
+            Log("scenario blocker unavailable; handle="+std::to_string(scenario_block_)+
+                " boxes="+std::to_string(boxes)+" policy="+(guarded_trip?"continuous traffic checks":"abort"));
+            if(!guarded_trip){error="roadside scenario blocker unavailable";return false;}
+        }
         // SP uses these population restrictions (mudtown2 / public hanging).
         // Do NOT require _ADD_POP_MULTIPLIER_VOLUME: on the verified live SP
         // session its subsystem is disabled and ADD returns -1 before allocating.
@@ -300,7 +314,7 @@ public:
         if(!BeginTraffic(d.single_loop?std::vector<course::Path>{ring_}:
             std::vector<course::Path>{ring_,entry_,exit_}))return false;
         if(!spectators_) {
-            if(!CreateClosure(d)){error="local closure/scenario restriction creation failed";return false;}
+            if(!CreateClosure(d))return false;
             Log("preparing full-course closure without spectators; native wolves="+std::to_string(allow_wolves_));return true;
         }
         model_=MISC::GET_HASH_KEY("A_M_M_VALTOWNFOLK_01");
@@ -318,7 +332,7 @@ public:
             if(!s.scene || !ANIMSCENE::DOES_ANIM_SCENE_EXIST(s.scene)){error="audience scene unavailable";return false;}
             crowd_.push_back(s);ANIMSCENE::LOAD_ANIM_SCENE(s.scene);
         }
-        if(!CreateClosure(d)){error="local closure/scenario restriction creation failed";return false;}
+        if(!CreateClosure(d))return false;
         Log("preloading; 8 native standing spectators; own local pedestrian/rider/wagon closure");return true;
     }
 #include "race_circuit_scene_prepare.inl"

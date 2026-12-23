@@ -1,5 +1,6 @@
 #pragma once
 #include "race_progression.h"
+#include "race_local_progress.h"
 #include "game_natives.h"
 #include "race_localization.h"
 #include <functional>
@@ -33,9 +34,29 @@ struct Session {
     std::optional<double> missing_since;
     // Only seed from readable bytes of the same observed world generation.
     std::optional<State> last_known,temporary;
-    bool won{};
+    bool won{},local{},local_error{},resumed{};
+    local::Wins recorded;
 };
 inline Session session;
+inline std::filesystem::path local_root;
+inline void CheckpointLocal(local::Wins wins){
+    session.local_error=!local::Record(local_root,session.era,wins);
+    if(!session.local_error){
+        session.recorded|=wins;
+        session.resumed=session.recorded==wins;
+    }
+    if(log)log("local race checkpoint saved="+std::to_string(!session.local_error)+
+        " wins="+std::to_string(wins.count()));
+}
+inline const char* LocalNotice(){
+    if(session.local_error)return i18n::Text("Local results unavailable. Check the archives folder.",
+        "本地赛果无法读写，请检查档案目录。");
+    if(session.recorded.any()&&!session.resumed)
+        return i18n::Text("No save linked. Resume local wins in F11 > Race Progress Control.",
+            "未关联游戏存档。按 F11 打开赛马进度控制，可继续本地赛程。");
+    return i18n::Text("No save linked. Wins are saved locally for this character.",
+        "未关联游戏存档。胜场单独保存在此角色的本地赛程中。");
+}
 inline std::uint64_t sequence{};
 inline std::function<void(const std::string&)> session_notice;
 inline void ReportSession(const std::string& message){
@@ -49,6 +70,12 @@ inline const char* SessionWarning(){
 }
 inline void SetSessionNoticeHandler(std::function<void(const std::string&)> handler){detail::session_notice=std::move(handler);}
 inline std::uint64_t SessionId(){return detail::session.id;}
+inline bool LocalMode(){return SessionId()&&detail::session.local;}
+inline bool LocalWritable(){return LocalMode()&&!detail::session.local_error;}
+inline int LocalWinCount(){
+    return LocalMode()?static_cast<int>(detail::session.recorded.count()):-1;
+}
+inline void SetLocalResultsRoot(std::filesystem::path root){detail::local_root=std::move(root);}
 // A normal fade, brief loss of control, or our own racing mission flag must not
 // discard a running race. The owner supplies the actual load/online boundary.
 inline void ObserveSession(std::uint64_t generation,Era era,bool loading,bool can_start,double seconds){
@@ -56,7 +83,7 @@ inline void ObserveSession(std::uint64_t generation,Era era,bool loading,bool ca
     current_era=era;
     if(s.observed&&(s.generation!=generation||(loading&&!s.loading&&!generation)||
         (era!=Era::None&&s.last_era!=Era::None&&era!=s.last_era))){
-        const bool ended=s.won;
+        const bool ended=s.won&&(!s.local||s.local_error);
         s={};
         if(ended)detail::ReportSession(i18n::Text("World changed. Session-only race results have ended.",
             "已切换游戏世界，上一轮临时赛果已结束。"));
@@ -69,6 +96,7 @@ inline void ObserveSession(std::uint64_t generation,Era era,bool loading,bool ca
 inline void SetArchiveProvider(ArchiveReader read,ArchiveWriter write,ArchiveIssueReader issue={}){
     archive_read=std::move(read);archive_write=std::move(write);archive_issue=std::move(issue);archive_view.reset();
     detail::parsed_archive.reset();detail::shown_archive_issue.clear();state={};unsaved=false;status.clear();
+    detail::local_root.clear();
     detail::session={};
 }
 inline std::string CurrentArchiveIssue(){
@@ -90,15 +118,27 @@ inline bool Refresh(){
         clear();
         status=issue.empty()?i18n::Text("Current save archive is not ready.","当前存档档案尚未就绪。"):issue;
         if(!session.observed||session.era==Era::None||current_era!=session.era)return false;
-        if(!session.temporary){
+        const bool starting=!session.temporary;
+        if(starting){
             if(!session.can_start||(session.had_archive&&!session.last_known))return false;
             if(!session.missing_since)session.missing_since=session.now;
             if(session.now-*session.missing_since<2.)return false;
             session.temporary=session.last_known.value_or(State{});
             session.id=++detail::sequence;session.won=false;
-            detail::ReportSession(detail::SessionWarning());
         }
-        if(issue.empty())status=detail::SessionWarning();
+        // Account discovery may have finished after the temporary ladder
+        // opened. Retain this world's wins without importing any older ones.
+        const bool begin_local=!session.local&&!session.generation&&!session.had_archive&&!detail::local_root.empty();
+        if(begin_local){
+            session.local=true;
+            const auto recorded=local::Read(detail::local_root,session.era);
+            session.local_error=!recorded;
+            session.recorded=recorded.value_or(local::Wins{});
+            if(recorded&&session.won)detail::CheckpointLocal(session.temporary->For(session.era).won);
+        }
+        if(starting||begin_local)detail::ReportSession(session.local?detail::LocalNotice():detail::SessionWarning());
+        if(session.local)status=std::string(detail::LocalNotice())+"\n"+issue.substr(0,issue.find('\n'));
+        else if(issue.empty())status=detail::SessionWarning();
         state=*session.temporary;return true;
     };
     try{
@@ -121,7 +161,7 @@ inline bool Refresh(){
             else session.last_known.reset();
         }
         if(!view->writable||!archive_write)return unavailable();
-        const bool replaced_wins=session.temporary&&session.won;
+        const bool replaced_wins=session.temporary&&session.won&&(!session.local||session.local_error);
         session.temporary.reset();session.id=0;session.won=false;session.missing_since.reset();
         if(previous_generation!=view->generation&&issue.empty())status.clear();
         archive_view=view;detail::parsed_archive=*parsed;state=*parsed;unsaved=false;
@@ -183,7 +223,12 @@ inline void Win(std::string_view key,bool practice,bool substituted_host,std::ui
     if(!replacement.Win(era,*race,practice,substituted_host))return;
     bool saved=false;
     if(entry_session){
-        detail::session.temporary=replacement;detail::session.won=true;state=replacement;saved=true;
+        auto& session=detail::session;
+        session.temporary=replacement;session.won=true;state=replacement;saved=true;
+        if(session.local){
+            detail::CheckpointLocal(replacement.For(era).won);
+            if(session.local_error)detail::ReportSession(detail::LocalNotice());
+        }
     }else {
         saved=Commit(replacement);
         status=StatusWithArchiveIssue(i18n::Text(saved?"Victory recorded.":"Current save archive did not accept the victory.",saved?"胜绩已记入赛程。":"当前存档档案未接受此胜绩。"));
@@ -198,7 +243,22 @@ inline void Win(std::string_view key,bool practice,bool substituted_host,std::ui
 inline ActionResult Perform(Action action,bool busy){
     if(!initialized||action==Action::None)return ActionResult::Ignored;
     const bool ready=Refresh();const auto era=RealEra();
-    if(ready&&SessionId()){status=detail::SessionWarning();return ActionResult::Blocked;}
+    if(action==Action::ResumeLocal){
+        if(!ready||!LocalMode()||busy||era==Era::None||!detail::session.can_start)return ActionResult::Blocked;
+        auto& session=detail::session;
+        const auto recorded=local::Read(detail::local_root,era);
+        if(!recorded){session.local_error=true;return ActionResult::Blocked;}
+        if(recorded->none())return ActionResult::Unchanged;
+        const auto progress=local::Replay(era,*recorded|state.For(era).won);
+        if(!progress)return ActionResult::Blocked;
+        session.recorded=*recorded;session.resumed=true;
+        session.local_error=(progress->For(era).won!=*recorded&&!local::Record(detail::local_root,era,progress->For(era).won));
+        if(!session.local_error)session.recorded=progress->For(era).won;
+        session.temporary=*progress;state=*progress;
+        if(log)log("local race checkpoint resumed by player, no save binding");
+        return ActionResult::Applied;
+    }
+    if(ready&&SessionId()){if(!LocalMode())status=detail::SessionWarning();return ActionResult::Blocked;}
     const auto report=[&](ActionResult result){
         if(log)log("race progression action="+std::to_string(static_cast<int>(action))+" result="+std::to_string(static_cast<int>(result))+" archive_ready="+std::to_string(archive_view.has_value()));
         return result;
@@ -239,7 +299,8 @@ inline std::string CountSummary(bool victories){
 }
 inline std::string Summary(){
     auto summary=CountSummary(false);
-    if(SessionId()&&summary!="--")summary+=i18n::Text(" (session only)","（仅本次）");
+    if(SessionId()&&summary!="--")summary+=LocalWritable()?
+        i18n::Text(" (local)","（本地）"):i18n::Text(" (session only)","（仅本次）");
     return summary;
 }
 inline std::string WinSummary(){return CountSummary(true);}

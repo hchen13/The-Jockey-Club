@@ -21,7 +21,7 @@ horse_races::ControlInput TakeControlInput();
 int PlayerGaitExperimentMode();
 // One-shot F11 capture; the plugin records current player coordinates and heading.
 bool TakeCapturePositionRequest();
-void SetProgressView(const std::string& summary,const std::string& status,const std::string& victories={});
+void SetProgressView(const std::string& summary,const std::string& status,const std::string& victories={},int local_wins=-1);
 // Called only after the requested operation has returned its actual result.
 void PlayActionFeedback(bool success);
 horse_races::progression::Action TakeProgressAction();

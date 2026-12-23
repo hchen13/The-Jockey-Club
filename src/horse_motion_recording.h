@@ -153,7 +153,7 @@ inline void JsonEntrant(std::ostream& o,const EntrantSample& s,
     number("horizontal_kmh",f.input.speed_kmh);
     integer("speed_level",f.input.speed_level);integer("acceleration_level",f.input.acceleration_level);
     ranks("raw_current",f.attributes.current);ranks("raw_base",f.attributes.entity_base);
-    ranks("raw_bonus",f.attributes.bonus);ranks("raw_model_default",f.attributes.model_default);
+    ranks("raw_bonus",f.attributes.bonus);ranks("raw_model_default",f.attributes.reported_default);
     o<<",\"current_blend_xy\":";
     if(v && f.current_blend_valid){o<<'[';Number(o,f.current_blend_x);o<<',';Number(o,f.current_blend_y);o<<']';}else o<<"null";
     number("desired_before_control",f.input.desired_blend);
@@ -338,10 +338,10 @@ struct Recorder {
         }).detach();} catch(...) {compressing=false;}
     }
     void FlushNotices(){std::vector<std::string> lines;{std::lock_guard<std::mutex> lock(notices_mutex);lines.swap(notices);}if(log)for(const auto& l:lines)log(l);}
-    // Older recordings go the moment a new one exists; see telemetry_retention.h.
-    horse_telemetry::Retention retention;
+    // Snapshot the effective directory policy when this race opens.
+    horse_telemetry::Retention retention,policy;
     std::function<void(const std::string&)> log; // One line per prune, with what went and why.
-    std::uint64_t token=0, exhausted_token=0, bytes=0,started_tick_ms=0,byte_limit=0;
+    std::uint64_t token=0, exhausted_token=0, bytes=0,started_tick_ms=0,byte_limit=0,reserved_bytes=0;
     unsigned files=0, samples=0;
     bool bookmaker=false,bookmaker_result_written=false;
     double started=0,next=0,after_result=0;
@@ -350,6 +350,33 @@ struct Recorder {
         file.flush();file.close();
         if(compress_finished && !path.empty())Compress(path);
         path.clear();
+    }
+    // byte_limit bounds this race alone. reserved_bytes is how far it can
+    // grow without evicting another replay. A refresh counts the active file
+    // once and reserves only the next complete JSONL row.
+    bool Reserve(const std::filesystem::path& dir,const std::filesystem::path& active,
+                 std::uint64_t written,std::uint64_t extra) {
+        const unsigned opening=active.empty()?1u:0u;
+        if(written>byte_limit || extra>byte_limit-written)return false;
+        if(!horse_telemetry::RecordingUsage(dir,active,written).valid)return false;
+        const auto pruned=horse_telemetry::Prune(dir,policy,active,opening,extra);
+        if(pruned.Any() && log)log(pruned.Describe(policy));
+        const auto usage=horse_telemetry::RecordingUsage(dir,active,written);
+        if(!usage.valid || usage.files+opening>policy.keep_files || usage.bytes>policy.keep_bytes ||
+            extra>policy.keep_bytes-usage.bytes)return false;
+        reserved_bytes=written+(policy.keep_bytes-usage.bytes);
+        return true;
+    }
+    bool RoomForRow(std::uint64_t size) {
+        if(bytes<=byte_limit && size<=byte_limit-bytes) {
+            if(bytes+size<=reserved_bytes)return true;
+            // No filesystem scans on the ordinary 10 Hz sampling path.
+            file.flush();
+            const std::filesystem::path current(path);
+            if(file && Reserve(current.parent_path(),current.filename(),bytes,size))return true;
+            if(log)log("motion recording stopped: unable to safely reclaim space for the next row");
+        } else if(log)log("motion recording reached its per-race byte limit; remaining frames not recorded");
+        exhausted_token=token;Close();return false;
     }
     bool Due(const horse_races::MotionContext& c,double now,bool bookmaker_racing=false,
         std::string_view bookmaker_metadata={}) {
@@ -364,22 +391,11 @@ struct Recorder {
             if(!horse_races::files::CanCreateDirectory(dir)){
                 exhausted_token=c.race_token;if(log)log("motion recording refused: unsafe output directory");return false;}
             std::filesystem::create_directories(dir,ec);
-            constexpr std::uint64_t hard_bytes=256ull*1024*1024,header_reserve=16*1024;
-            const horse_telemetry::Retention policy{
-                std::min(retention.keep_files?retention.keep_files:24u,24u),
-                std::min(retention.keep_bytes?retention.keep_bytes:hard_bytes,hard_bytes)};
-            if(ec||!horse_telemetry::RecordingUsage(dir).valid) {
-                exhausted_token=c.race_token;if(log)log("motion recording refused: unreadable or interrupted existing output preserved");return false;
-            }
-            const auto pruned=horse_telemetry::Prune(dir,policy,{},1,header_reserve);
-            if(pruned.Any()&&log)log(pruned.Describe(policy));
-            const auto usage=horse_telemetry::RecordingUsage(dir);
-            if(!usage.valid||usage.files>=policy.keep_files||usage.bytes>policy.keep_bytes||
-                header_reserve>policy.keep_bytes-usage.bytes) {
-                exhausted_token=c.race_token;if(log)log("motion recording refused: storage capacity unavailable; existing outputs preserved");return false;
-            }
+            constexpr std::uint64_t hard_bytes=256ull*1024*1024;
+            policy={std::min(retention.keep_files?retention.keep_files:24u,24u),
+                    std::min(retention.keep_bytes?retention.keep_bytes:hard_bytes,hard_bytes)};
             byte_limit=std::min<std::uint64_t>(horse_races::race_pace::diagnostics_enabled?hard_bytes:128ull*1024*1024,
-                policy.keep_bytes-usage.bytes);
+                                               policy.keep_bytes);
             const auto opening_tick_ms=GetTickCount64();
             const auto candidate=dir/("race-"+std::to_string(GetCurrentProcessId())+"-"+
                 std::to_string(opening_tick_ms)+"-"+std::to_string(files)+".jsonl");
@@ -387,7 +403,7 @@ struct Recorder {
             token=c.race_token;samples=0;bytes=0;started=next=now;after_result=0;
             bookmaker=bookmaker_racing;bookmaker_result_written=false;
             started_tick_ms=opening_tick_ms;
-            std::ostringstream header;header<<"{\"schema\":\"HorseSpeedLab.motion.v2\",\"build\":\"1.18.3\",\"source\":\"in-process native pre-control; explicit physics_activation before/after readback\","
+            std::ostringstream header;header<<"{\"schema\":\"HorseSpeedLab.motion.v2\",\"build\":\"1.18.4\",\"source\":\"in-process native pre-control; explicit physics_activation before/after readback\","
                 "\"sample_interval_s\":0.1,\"force_applied_semantics\":\"native command submitted, not proof of physics response\","
                 "\"bonus_state_semantics\":\"active is presentation; near_bonus_applied selects curve bonus; force_applied is submitted propulsion\","
                 "\"native_vector_observation_semantics\":\"retained request/output snapshots; recording_scope marks older snapshots; within_recording is not proof of current actuation\","
@@ -421,7 +437,9 @@ struct Recorder {
                 <<",\"site\":"<<c.site<<",\"race_token\":"<<token<<",\"recording_start_tick_ms\":"<<started_tick_ms;
             if(bookmaker && !bookmaker_metadata.empty())header<<",\"bookmaker\":"<<bookmaker_metadata;
             header<<"}\n";const auto initial=header.str();
-            if(initial.size()>byte_limit||!horse_races::files::WriteNew(candidate,initial)){
+            if(!Reserve(dir,{},0,initial.size())){
+                exhausted_token=token;if(log)log("motion recording refused: insufficient space or invalid existing output");return false;}
+            if(!horse_races::files::WriteNew(candidate,initial)){
                 exhausted_token=token;if(log)log("motion recording header could not be committed within capacity");return false;}
             file.clear(); // A previous race's write failure must not poison this stream.
             file.rdbuf()->pubsetbuf(buffer.data(),static_cast<std::streamsize>(buffer.size()));
@@ -441,7 +459,7 @@ struct Recorder {
         if(!file.is_open() || !bookmaker || bookmaker_result_written || result.empty())return;
         std::ostringstream row;row<<"{\"t\":"<<(now-started)<<",\"racing\":false,\"player\":null,\"npc\":null,\"extras\":[],\"bookmaker_result\":"<<result<<"}\n";
         const auto text=row.str();
-        if(bytes>byte_limit||text.size()>byte_limit-bytes){exhausted_token=token;Close();return;}
+        if(!RoomForRow(text.size()))return;
         file<<text;bytes+=text.size();
         file.flush();bookmaker_result_written=true;
         if(!file && log)log("bookmaker result could not be written to motion recording");
@@ -454,8 +472,7 @@ struct Recorder {
         if(!file.is_open())return;
         std::ostringstream o;JsonSample(o,c,now-started,override_on,p,pa,n,na,navigation,ps,ns,config,timing,boost,extras,player_stimulant,started_tick_ms,player_learning);
         const auto line=o.str();
-        if(bytes>byte_limit||line.size()>byte_limit-bytes){
-            exhausted_token=token;Close();if(log)log("motion recording reached reserved capacity; remaining frames not recorded");return;}
+        if(!RoomForRow(line.size()))return;
         file<<line;bytes+=line.size();if(++samples%10==0)file.flush();
         if(!file){
             // Stop only this recording. Disk availability can recover before

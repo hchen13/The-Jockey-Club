@@ -83,6 +83,7 @@ private:
     std::vector<JournalIdentity> journal_pins_;
     bool retire_unpinned_journals_{};
     LookupResult LookupLegacy(const Revision&)const;
+    std::vector<SlotVersion> FindSlotVersions(const std::filesystem::path&)const;
     std::vector<SlotVersion> ReadSlotVersions(const std::filesystem::path&)const;
     WriteResult WriteAudit(const Revision&,const std::string& event_id,
         const char* kind,const std::vector<std::uint8_t>& payload,
